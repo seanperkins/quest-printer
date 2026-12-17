@@ -11,10 +11,10 @@
 
 Quest Printer is a party mission dispenser built around a PeriPage pocket thermal printer and an Android tablet kiosk.
 
-- **Guest flow (`/`):** A guest walks up to the tablet next to the printer and presses one oversized tactile **"PRINT MISSION"** button. The printer spits out a classified secret-agent dossier slip with a unique mission. The mission text is **eyes-only on paper** — the tablet screen shows an animated dispatch confirmation (`TRANSMITTING DIRECTIVE #14...` → `PRINTED // TEAR & CONCEAL`) without revealing the mission text to people standing nearby.
-- **Host remote flow (`/host`):** From their own phone anywhere at the party, the host opens `/host`, authenticates with a Host PIN, and adds, edits, enables/disables, removes, or queues ("Up Next") missions in real time. Changes sync live to the kiosk tablet within ~2.5 seconds (and immediately on the next button press). The host also sees remaining deck count, live dealt history, and the printer's last-reported connection and battery percentage.
-- **Local tablet Host Drawer:** Long-pressing (2s) or 5-tapping the corner agency emblem on the tablet opens the local Host Drawer for BLE pairing, printer darkness, tear-bar paper feed length, graphic vs. plain-text fallback mode, Simulator/Demo mode (384px live slip preview), test print, BLE diagnostics log, and a QR code linking to `/host`.
-- **Offline party resilience:** The tablet mirrors the synced mission deck in `localStorage`. If party Wi-Fi drops, guests can keep printing without interruption; dealt missions are queued in an idempotent local outbox and reconciled automatically when Wi-Fi returns.
+- **Guest flow (`/`):** Once the host enrolls the kiosk tablet one time before the party, guests walk up to the tablet next to the printer and press one oversized tactile **"PRINT MISSION"** button (zero friction, 1 tap). The printer spits out a classified secret-agent dossier slip with a unique mission. The mission text is **eyes-only on paper** — the tablet screen shows an animated dispatch confirmation (`TRANSMITTING DIRECTIVE #014...` → `PRINTED // TEAR & CONCEAL`) without revealing the mission text to people standing nearby.
+- **Host remote flow (`/host`):** From their own phone anywhere at the party, the host opens `/host`, signs in once with the Host PIN (exchanged for an expiring, revocable `HttpOnly` session cookie), and adds, edits, enables/disables, removes, or queues ("Up Next") missions in real time. Changes sync live to the kiosk tablet within ~2.5 seconds (and immediately on the next button press). The host also sees remaining deck count, live dealt history, and the printer's last-reported connection and battery percentage.
+- **Local tablet Host Drawer:** Long-pressing (2s) or 5-tapping the corner agency emblem on the tablet opens the local Host Drawer in a **PIN-locked state**. Once unlocked with the Host PIN, it exposes kiosk enrollment, BLE pairing, printer darkness, tear-bar paper feed length, graphic vs. plain-text fallback mode, Simulator/Demo mode (local preview-only 384px slip preview), test print, last-slip reprint, BLE diagnostics log, and a QR code linking to `<origin>/host` (never containing credentials). The drawer auto-relocks on close or after 2 minutes of inactivity and clears sensitive previews/logs from the DOM when locked.
+- **Offline party resilience:** The tablet mirrors the synced mission deck in `localStorage`. If party Wi-Fi drops, guests can keep printing without interruption; dealt missions are queued in an idempotent local outbox and reconciled sequentially when Wi-Fi returns.
 
 ---
 
@@ -26,16 +26,18 @@ The application is a single Vite + React + TypeScript PWA deployed on Netlify al
 ┌───────────────────────────┐       Web Bluetooth (0xff00)       ┌─────────────────────────┐
 │   Android Tablet Kiosk    │ ◄────────────────────────────────► │   PeriPage A6 BLE       │
 │   Route: / (PWA + Canvas) │   ff02 write / ff01 reply / ff03   │   384 dots, 203 DPI     │
-│   + Local Host Drawer     │                                    └─────────────────────────┘
+│   + Locked Host Drawer    │                                    └─────────────────────────┘
 └─────────────┬─────────────┘
-              │ Poll /api/state (2.5s) + pre-print sync (1.2s timeout)
-              │ POST /api/deck/deal (after BLE success) + /api/printer-status
+              │ Cookie: qp_kiosk_session (enrolled once by host)
+              │ Poll /api/state (2.5s) + pre-print sync (1.2s combined budget)
+              │ POST /api/deck/deal (after BLE drain) + /api/printer-status
               ▼
 ┌───────────────────────────┐       @neondatabase/serverless     ┌─────────────────────────┐
 │   Netlify Functions       │ ◄────────────────────────────────► │   Neon Postgres         │
-│   netlify/functions/*.mts │                                    │   party_state, missions │
-└─────────────▲─────────────┘                                    │   dealt_log             │
-              │ Host CRUD + Queue Next + Reshuffle (X-Host-Pin)  └─────────────────────────┘
+│   netlify/functions/*.mts │   WebSocket Client tx + FOR UPDATE │   party_state, missions │
+└─────────────▲─────────────┘                                    │   dealt_log, sessions   │
+              │ Cookie: qp_host_session (PIN exchanged once)     │   auth_attempts         │
+              │ Poll /api/host/state (3s) + CRUD + Queue Next    └─────────────────────────┘
 ┌─────────────┴─────────────┐
 │   Host Phone UI           │
 │   Route: /host            │
@@ -44,36 +46,39 @@ The application is a single Vite + React + TypeScript PWA deployed on Netlify al
 
 ### Module Boundaries
 
-1. **`src/printer/` (Pure TypeScript, zero React imports)**
+1. **`shared/` (Zero-dependency TypeScript shared by `src/` and `server/`)**
+   - `shared/types.ts` — Wire DTOs (`KioskMission`, `HostMission`, `KioskSnapshot`, `HostSnapshot`, `DealtEntry`, `PrinterTelemetry`, `PendingDeal`, `DealResponse`).
+   - `shared/default-missions.ts` — The canonical 39 default missions with stable IDs (`default-01`..`default-39`) used for both Neon seeding/reset and local dev fallback.
+
+2. **`src/printer/` (Pure TypeScript, zero React imports)**
    - `protocol.ts` — Pure byte encoders/decoders for PeriPage A6 commands, replies, and `ff03` credit flow control.
-   - `rasterizer.ts` — 384px-wide `ImageData` → 1-bit monochrome MSB-first byte packer and horizontal band slicer.
+   - `rasterizer.ts` — 384px-wide `ImageData` → 1-bit monochrome MSB-first byte packer and 48-row horizontal band slicer.
    - `transport.ts` — `PrinterTransport` interface + `CreditPacer` flow-control state machine.
-   - `ble-transport.ts` — Web Bluetooth GATT transport (`PeriPage` name prefix, `0xff00` service).
-   - `mock-transport.ts` — Simulated printer transport for desktop/demo testing without hardware; captures rendered slip data URLs.
-   - `peripage-client.ts` — High-level print orchestration (info queries, darkness, raster print job, plain-text fallback, 60s battery/keepalive timer, single-flight lock, disconnect recovery).
+   - `ble-transport.ts` — Web Bluetooth GATT transport (`PeriPage` name prefix, `0xff00` service, unified `initGattSession()`, 5s connect timeout).
+   - `mock-transport.ts` — Simulated printer transport for preview/testing without hardware; captures rendered slip data URLs.
+   - `peripage-client.ts` — High-level print orchestration with single-flight async command queue/mutex (serializing queries + prints), 60s skip-if-busy battery keepalive, credit-drain confirmation, and timeout/disconnect recovery.
 
-2. **`src/slip/` (Pure TypeScript + HTML5 Canvas)**
-   - `dossier-renderer.ts` — Renders a 384px-wide black-and-white classified dossier slip onto an offscreen canvas, returning `ImageData` and preview data URL.
-   - `text-wrap.ts` — Deterministic canvas word-wrapping (handles long words, punctuation, and font-size scaling for long missions).
+3. **`src/slip/` (Pure TypeScript + injectable Canvas/Measurer)**
+   - `text-wrap.ts` — Deterministic word-wrapping taking an injectable `measureText(text: string): number` function (handles long words, punctuation, and font-size scaling).
+   - `dossier-renderer.ts` — Renders a 384px-wide black-and-white classified dossier slip onto a canvas (injectable `CanvasFactory` for tests), using guaranteed system font stacks (zero external font loading variance).
 
-3. **`src/missions/` (Pure TypeScript)**
-   - `default-missions.ts` — The canonical 39 default missions (with light typo cleanup).
-   - `deck.ts` — Pure deck selection, Fisher-Yates shuffle, queue-next precedence, cycle reshuffle, and failure-safe commit helpers.
+4. **`src/missions/` (Pure TypeScript)**
+   - `deck.ts` — Pure deck selection (FIFO `queueOrder` precedence → random `inDeck` draw → offline cycle wrap), `pendingDeals` overlay, and local directive counter computation.
 
-4. **`src/sync/` (Pure TypeScript)**
-   - `types.ts` — Shared API & store types (`PartySnapshot`, `HostSnapshot`, `Mission`, `DealtEntry`, `PrinterTelemetry`, `PendingDeal`).
-   - `remote-store.ts` — Remote sync client with `localStorage` mirror, 2.5s polling, 1.2s pre-print sync, and idempotent `pendingDeals` outbox.
-   - `local-store.ts` — Local-only fallback store (`localStorage` + `BroadcastChannel`) used automatically in local dev when `/api/state` is unavailable (404/503).
+5. **`src/sync/` (Pure TypeScript)**
+   - `remote-store.ts` — Single-flight remote sync client with `localStorage` mirror, monotonic `(resetEpoch, version)` snapshot guard, 2.5s visible polling, combined 1.2s `AbortController` pre-print flush+sync budget, and strict FIFO `pendingDeals` outbox with exponential backoff.
+   - `local-store.ts` — Strictly **dev-only** (`import.meta.env.DEV` only) fallback store (`localStorage` + `BroadcastChannel`) when running plain `vite dev` without Netlify Functions. Never activated in production builds.
 
-5. **`src/components/` & `src/routes/` (React UI)**
+6. **`src/components/` & `src/routes/` (React UI)**
    - `KioskPage.tsx` (`/`): Dark espionage terminal UI, printer status pill, Wake Lock hook, oversized tactile print button, eyes-only dispatch animation, cooldown countdown, hidden emblem unlock gesture.
-   - `HostDrawer.tsx`: Slide-over local tablet controls (Printer BLE tab, Missions quick tab, Deck/Log tab, QR code to `/host`, Simulator slip preview).
-   - `HostPage.tsx` (`/host`): Mobile-first PIN-protected remote host dashboard (live mission list, add mission + "Queue Next" toggle, edit/enable/disable/delete, live dealt history, reshuffle/reset, cooldown setting, live printer telemetry).
+   - `HostDrawer.tsx`: PIN-locked slide-over local tablet controls (auto-relocks on close / 2 min idle) with Printer, Remote Host (local SVG QR for `<origin>/host`), and Local/Reprint tabs.
+   - `HostPage.tsx` (`/host`): Mobile-first cookie-authenticated remote host dashboard (live mission list, add mission + "Queue Next" toggle, edit/enable/disable/delete, live dealt history, reshuffle/reset, cooldown setting, live printer telemetry, logout).
 
-6. **`netlify/functions/` & `server/` (Backend)**
-   - `server/db.ts` — Neon Postgres connection helper (`@neondatabase/serverless`) + idempotent schema bootstrap & default-39 seed.
-   - `server/auth.ts` — Constant-time `X-Host-Pin` verification against `HOST_PIN` env var (fails closed with 503 if `HOST_PIN` unset).
-   - `server/party-service.ts` — Transactional SQL operations (`getState`, `getHostState`, `addMission`, `updateMission`, `deleteMission`, `dealMission`, `reshuffleDeck`, `resetParty`, `updateSettings`, `updatePrinterStatus`), cleanly unit-testable with an injectable SQL client.
+7. **`server/` & `netlify/functions/` (Backend)**
+   - `server/schema.ts` — Exported TypeScript DDL constant (no runtime filesystem `schema.sql` read) + idempotent schema evolution helpers.
+   - `server/db.ts` — `Database` interface (`query` + `withTransaction`), Neon WebSocket `Client` per-request transaction runner (`connect`/`BEGIN`/`COMMIT`/`ROLLBACK`/`finally { end() }`), `pg_advisory_xact_lock` cold-start DDL + seed bootstrap with rejected-promise cache clearing.
+   - `server/auth.ts` — Constant-time SHA-256 `HOST_PIN` check (fails closed `503` if unset), Postgres-backed `auth_attempts` rate limiting, revocable `HttpOnly; SameSite=Strict` session cookies (`qp_host_session`, `qp_kiosk_session`), and same-origin mutation guard.
+   - `server/party-service.ts` — Transactional SQL operations acquiring `SELECT * FROM party_state WHERE id = 'default' FOR UPDATE` on every write, tested against real in-process Postgres (`@electric-sql/pglite`).
    - `netlify/functions/api.mts` — Modern Netlify Function v2 router mapped to `/api/*` via `config.path`.
 
 ---
@@ -86,7 +91,7 @@ Verified directly against Sean's `PeriPage_E04E_BLE` (`V1.44_203dpi`, serial `A6
 - **Filter:** `{ namePrefix: "PeriPage" }` with `optionalServices: ["0000ff00-0000-1000-8000-00805f9b34fb"]`. Host Drawer also offers an "All Bluetooth Devices" fallback scan toggle in case a printer advertises a non-standard name.
 - **Service:** `0000ff00-0000-1000-8000-00805f9b34fb`
 - **Characteristics:**
-  - `0000ff01-0000-1000-8000-00805f9b34fb` (`notify`) — Command replies.
+  - `0000ff01-0000-1000-8000-00805f9b34fb` (`notify`) — Command replies (untagged, ordered strictly by request).
   - `0000ff02-0000-1000-8000-00805f9b34fb` (`write-without-response`, `write`) — Outbound commands and raster data.
   - `0000ff03-0000-1000-8000-00805f9b34fb` (`notify`) — Credit-based flow control.
 
@@ -100,25 +105,37 @@ Verified directly against Sean's `PeriPage_E04E_BLE` (`V1.44_203dpi`, serial `A6
 | Set concentration | `10 ff 10 00 <lvl>` | None (`00`=light, `01`=normal, `02`=dark) |
 | Init / reset job | `10 ff fe 01` | None |
 | Print raster band | `1d 76 30 00 30 00 <hLo> <hHi> <48*h bytes>` | None (`0x30 0x00` = 48 bytes = 384 dots; `h` little-endian) |
-| Feed paper | `1b 4a <dots>` | None (default `0x60` = 96 dots; configurable 40–180) |
+| Feed paper | `1b 4a <dots>` | None (default `0x60` = 96 dots; configurable 40–180; split into multiple `1b 4a` commands if `> 255`) |
 | Finalize job | `10 ff fe 45` | None |
 
-### Flow Control (`ff03`) & Pacing
-1. Upon connecting, subscribe to `ff01` and `ff03` notifications before writing anything.
-2. Parse `ff03` notifications:
-   - `[0x01, n]` → add `n` credits to the credit bucket (initial handshake sends `01 04` = 4 credits; each processed packet returns `01 01`).
-   - `[0x02, lo, hi]` → set `maxChunkBytes = lo | (hi << 8)` clamped to `[20, 512]` (initial handshake sends `02 64 00` = 100 bytes).
-3. Wait up to 500ms after subscribing for initial `ff03` credits.
-   - **Credit mode (normal):** Split every outbound payload into `<= maxChunkBytes` chunks. Before writing each chunk to `ff02` (`writeValueWithoutResponse`, falling back to `writeValueWithResponse` if unsupported), decrement 1 credit; if `credits === 0`, await the next `ff03` credit notification with a 3000ms timeout (throws `PrinterTimeoutError` on stall so UI never hangs).
-   - **Fallback paced mode:** If no `ff03` handshake arrives within 500ms, write 20-byte chunks with `writeValueWithResponse` (or 25ms inter-chunk delay) so alternate PeriPage revisions still work.
-4. **Raster band slicing:** Split full slip bitmaps into horizontal bands of at most **48 rows** (`48 * 48 = 2304` bytes per `1d 76 30` command) to stay comfortably within the printer's internal buffer.
-5. **Keepalive & Battery:** Every 60 seconds while connected and idle (never during an active print), query `10 ff 50 f1` to refresh the battery badge and help prevent printer auto-sleep.
-6. **Disconnect handling:** On `gattserverdisconnected`, immediately reject any in-flight waiters with `PrinterDisconnectedError`, clear active locks, and mark disconnected. Pressing Print while disconnected with a previously paired `BluetoothDevice` attempts one silent `device.gatt.connect()` before falling back to a clear 1-tap "RECONNECT PRINTER" CTA.
+### Session Lifecycle, Serialization & Flow Control (`ff03`)
+1. **Unified `initGattSession()` (used for BOTH initial connect and silent reconnect):**
+   - Connect with a **5000ms timeout**; on timeout, call `device.gatt.disconnect()` and throw `PrinterTimeoutError` so the UI never hangs on a sleeping printer.
+   - Detach any prior listeners on old characteristic/device handles, rediscover service `0xff00` and characteristics `ff01`/`ff02`/`ff03`.
+   - Reset `CreditPacer` state completely (`credits = 0`, `handshakeBaseline = 0`, `maxChunkBytes = 100`, `mode = 'initializing'`).
+   - Attach `characteristicvaluechanged` listeners on `ff01` and `ff03` **BEFORE** calling `startNotifications()`. Subscribe `ff01` first, then `ff03` last, so the initial `01 04` / `02 64 00` handshake burst is never missed.
+   - Wait up to **500ms** for `ff03` initialization packets.
+2. **Parsing `ff03` & Pacing Modes:**
+   - `[0x01, n]` → add `n` credits to the bucket (initial `01 04` sets `handshakeBaseline = 4`; subsequent `01 01` returns 1 credit). If received while in fallback mode (e.g. late handshake at 501ms+), upgrade cleanly to credit mode and record `handshakeBaseline`.
+   - `[0x02, lo, hi]` → set `maxChunkBytes = lo | (hi << 8)` clamped to `[20, 512]` (initial `02 64 00` = 100 bytes).
+   - **Credit mode (normal):** Split outbound payloads into `<= maxChunkBytes` chunks. Decrement 1 credit before writing each chunk to `ff02` via `writeValueWithoutResponse` (falling back to `writeValueWithResponse` only if `properties.writeWithoutResponse` is false). When `credits === 0`, await the next `ff03` credit notification with a **3000ms timeout** (`PrinterTimeoutError`).
+   - **Paced fallback mode (single unambiguous behavior):** If no `ff03` handshake arrives within 500ms, log `"Entered paced fallback mode (no ff03 handshake)"` in diagnostics and stream 20-byte chunks using `writeValueWithoutResponse` with a **25ms inter-chunk delay** (falling back to `writeValueWithResponse` only if `writeWithoutResponse` is unsupported).
+3. **Single-Flight Async Command Queue:**
+   - `PeriPageClient` funnels **every** BLE operation (device info queries, battery keepalive, concentration update, test print, mission print) through a single async mutex/queue so `ff01` replies and `ff02` raster streams can never interleave.
+   - Every `ff01` query has a **2000ms timeout**; on timeout, the pending waiter is detached so any late `ff01` reply is drained and ignored rather than misattributed to the next query.
+   - The 60-second idle battery keepalive (`10 ff 50 f1`) **skips** (does not enqueue) if the mutex is currently held.
+   - Lock ownership is released **only** inside each operation's own `finally` block (never cleared externally by `gattserverdisconnected`).
+4. **Raster Band Slicing & Print Completion Proof:**
+   - Split full slip bitmaps into horizontal bands of at most **48 rows** (`48 * 48 = 2304` bytes per `1d 76 30` command).
+   - **Completion barrier:** In credit mode, after writing `10 ff fe 45` (finalize), wait up to **3000ms** for `credits >= handshakeBaseline` (all in-flight chunks acknowledged by the printer) before resolving the print job. On any mid-job timeout, send a best-effort reset (`10 ff fe 01`) or close GATT so the printer parser is not left wedged mid-raster.
+   - **Physical paper note:** PeriPage `V1.44_203dpi` does not report paper-out or open-cover over BLE; local **Reprint Last Slip** in the Host Drawer (backed by the kiosk's in-memory / `sessionStorage` last-printed slip cache, cleared on drawer lock or page reload) is the recovery path if thermal paper runs out or jams.
+5. **Disconnect Recovery:**
+   - On `gattserverdisconnected`, immediately reject all active credit/reply waiters with `PrinterDisconnectedError` and update connection state. Pressing Print while disconnected with a previously paired `BluetoothDevice` attempts one silent `initGattSession()` reconnect (5s timeout) before showing a clear 1-tap `RECONNECT PRINTER` CTA.
 
 ### Plain-Text Fallback Mode
-Selectable in Host Drawer (`Dossier Graphic` default vs. `Plain Text` fallback). Plain-text mode encodes:
+Selectable in the Host Drawer (`Dossier Graphic` default vs. `Plain Text` fallback). Plain-text mode encodes:
 - `10 ff fe 01`
-- ASCII-sanitized text wrapped to 32 columns:
+- ASCII-sanitized text (em-dashes → `--`, smart quotes → `'`, non-ASCII stripped) wrapped to 32 columns:
   ```text
   ================================
    TOP SECRET // DIRECTIVE #014
@@ -135,7 +152,7 @@ Selectable in Host Drawer (`Dossier Graphic` default vs. `Plain Text` fallback).
 
 ## 4. Classified Dossier Slip Layout (384px Canvas)
 
-Rendered onto an offscreen HTML5 `<canvas>` of width `384px`, pure `#000000` foreground on `#ffffff` background, rasterized with luminance threshold `< 160` (MSB-first, `1` = black dot):
+Rendered onto an offscreen HTML5 `<canvas>` (injectable `CanvasFactory` in tests) of width `384px`, pure `#000000` ink on `#ffffff` background, using guaranteed local system font stacks (`ui-monospace, "Roboto Mono", monospace` and `system-ui, -apple-system, "Roboto", sans-serif` — zero external webfont dependency so wrapping is identical online and offline), rasterized with luminance threshold `< 160` (MSB-first, `1` = black dot):
 
 1. **Top margin:** 12px white.
 2. **Classified Banner:** 384px × 44px solid black bar with centered white bold monospace text: `TOP SECRET // EYES ONLY`.
@@ -151,58 +168,64 @@ Rendered onto an offscreen HTML5 `<canvas>` of width `384px`, pure `#000000` for
 
 ## 5. Canonical 39 Default Missions
 
-Preloaded in `src/missions/default-missions.ts` (and seeded into Neon Postgres on first boot), with light typo cleanup (`everytime` → `every time`, `—-` → `—`, extra spaces collapsed, trailing empty bullet removed):
+Defined once in `shared/default-missions.ts` with stable IDs `default-01` through `default-39` (light typo cleanup: `everytime` → `every time`, `—-` → `—`, extra spaces collapsed, trailing empty bullet removed):
 
-1. Pickpocket or reverse pickpocket someone
-2. Try to start a conga line
-3. Stop a conga line from starting
-4. If everyone is inside, get everyone outside
-5. Ask everyone for a password they've been given
-6. Find someone who responds to Marco Polo
-7. Start a rumor about Nat
-8. Be the flirt of the party and flirt with as many people as you can—eye contact, winks, and compliments count!
-9. Spill a drink on someone—without fucking up their costume—and tell them they've been baptized
-10. Recruit people for a pyramid scheme you've created
-11. Read a book aloud like a librarian at story time and get 3 people to listen
-12. Guess people's zodiac sign until you get one right
-13. Hold a fake election or raffle
-14. Do a yoga pose
-15. Make some art and tell someone about it
-16. Start singing a well known song and get people to sing along
-17. Drop something and get someone else to pick it up for you
-18. Pretend to hear something and convince someone they hear it too
-19. Start talking in rhymes and get someone to follow along without telling them the mission
-20. Start a round of applause and get the room to go along with you
-21. Get someone to help you cure your hiccups
-22. Convince someone that something is voice activated and have them try it
-23. Ask 3 people to kiss you
-24. Convince a player to remove an article of clothing
-25. Fall over and get someone to help you up
-26. Get someone to show you a scar on their body
-27. Wink and get someone to wink back
-28. Get someone to take a sip of your drink
-29. Turn off all the lights for at least 10 seconds
-30. Get someone to pick you up
-31. Convince someone to sit on your lap or give you their seat—extra points for interrupting a conversation to do it
-32. Get someone to lie down on the floor with you
-33. Get someone to start dancing
-34. Start with something small like a button or coin and get people to trade you for something
-35. Slip the word penetrate into the same conversation 3 times
-36. Speak only through a sock puppet who introduces you as its son
-37. Recruit people to help you find your keys
-38. Get someone to swap outfits with you
-39. Carry a roll of toilet paper around and give a square out every time you agree with someone
+1. (`default-01`) Pickpocket or reverse pickpocket someone
+2. (`default-02`) Try to start a conga line
+3. (`default-03`) Stop a conga line from starting
+4. (`default-04`) If everyone is inside, get everyone outside
+5. (`default-05`) Ask everyone for a password they've been given
+6. (`default-06`) Find someone who responds to Marco Polo
+7. (`default-07`) Start a rumor about Nat
+8. (`default-08`) Be the flirt of the party and flirt with as many people as you can—eye contact, winks, and compliments count!
+9. (`default-09`) Spill a drink on someone—without fucking up their costume—and tell them they've been baptized
+10. (`default-10`) Recruit people for a pyramid scheme you've created
+11. (`default-11`) Read a book aloud like a librarian at story time and get 3 people to listen
+12. (`default-12`) Guess people's zodiac sign until you get one right
+13. (`default-13`) Hold a fake election or raffle
+14. (`default-14`) Do a yoga pose
+15. (`default-15`) Make some art and tell someone about it
+16. (`default-16`) Start singing a well known song and get people to sing along
+17. (`default-17`) Drop something and get someone else to pick it up for you
+18. (`default-18`) Pretend to hear something and convince someone they hear it too
+19. (`default-19`) Start talking in rhymes and get someone to follow along without telling them the mission
+20. (`default-20`) Start a round of applause and get the room to go along with you
+21. (`default-21`) Get someone to help you cure your hiccups
+22. (`default-22`) Convince someone that something is voice activated and have them try it
+23. (`default-23`) Ask 3 people to kiss you
+24. (`default-24`) Convince a player to remove an article of clothing
+25. (`default-25`) Fall over and get someone to help you up
+26. (`default-26`) Get someone to show you a scar on their body
+27. (`default-27`) Wink and get someone to wink back
+28. (`default-28`) Get someone to take a sip of your drink
+29. (`default-29`) Turn off all the lights for at least 10 seconds
+30. (`default-30`) Get someone to pick you up
+31. (`default-31`) Convince someone to sit on your lap or give you their seat—extra points for interrupting a conversation to do it
+32. (`default-32`) Get someone to lie down on the floor with you
+33. (`default-33`) Get someone to start dancing
+34. (`default-34`) Start with something small like a button or coin and get people to trade you for something
+35. (`default-35`) Slip the word penetrate into the same conversation 3 times
+36. (`default-36`) Speak only through a sock puppet who introduces you as its son
+37. (`default-37`) Recruit people to help you find your keys
+38. (`default-38`) Get someone to swap outfits with you
+39. (`default-39`) Carry a roll of toilet paper around and give a square out every time you agree with someone
 
 ---
 
-## 6. Real-Time Remote Host Sync & Database Schema
+## 6. Real-Time Remote Host Sync, Database & Security Architecture
 
-### Neon Postgres Schema (`server/schema.sql`)
+### Neon Postgres Transaction & Bootstrap Contract (`server/db.ts`, `server/schema.ts`)
+- **Driver contract:** All interactive multi-step mutations and cold-start bootstrap execute via `@neondatabase/serverless`'s WebSocket `Client` created and torn down per request (`try { await client.connect(); await client.query('BEGIN'); ... await client.query('COMMIT'); } catch (e) { await client.query('ROLLBACK'); throw e; } finally { await client.end(); }`). Read-only queries may use either HTTP `neon()` or the same `Database` adapter interface.
+- **Write serialization:** Every mutating transaction begins with `SELECT * FROM party_state WHERE id = 'default' FOR UPDATE`, strictly serializing `version`, `next_directive_num`, `reset_epoch`, and `queue_order`.
+- **Cold-start bootstrap:** DDL lives as a TypeScript constant in `server/schema.ts` (never read from disk at runtime). `ensureBootstrapped(db)` runs once per function instance via a cached promise **that clears itself on rejection** (`catch (err) { bootstrapPromise = null; throw err; }`). Inside a transaction, it acquires `SELECT pg_advisory_xact_lock(718293401)`, executes idempotent `CREATE TABLE IF NOT EXISTS` statements, inserts `party_state ('default') ON CONFLICT DO NOTHING RETURNING id`, and if newly created, inserts all 39 missions from `shared/default-missions.ts`.
+
+### Schema (`server/schema.ts`)
 
 ```sql
 CREATE TABLE IF NOT EXISTS party_state (
   id TEXT PRIMARY KEY DEFAULT 'default',
   version BIGINT NOT NULL DEFAULT 1,
+  reset_epoch INT NOT NULL DEFAULT 1,
   next_directive_num INT NOT NULL DEFAULT 1,
   cooldown_seconds INT NOT NULL DEFAULT 5 CHECK (cooldown_seconds BETWEEN 0 AND 30),
   printer_status JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -223,147 +246,151 @@ CREATE TABLE IF NOT EXISTS missions (
 CREATE TABLE IF NOT EXISTS dealt_log (
   id BIGSERIAL PRIMARY KEY,
   idempotency_key TEXT NOT NULL UNIQUE,
+  reset_epoch INT NOT NULL,
   directive_num INT NOT NULL,
+  printed_directive_num INT NULL,
   mission_id TEXT NULL REFERENCES missions(id) ON DELETE SET NULL,
   mission_text TEXT NOT NULL,
   dealt_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('host', 'kiosk')),
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS auth_attempts (
+  id BIGSERIAL PRIMARY KEY,
+  ip_hash TEXT NOT NULL,
+  attempted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_auth_attempts_ip_time ON auth_attempts (ip_hash, attempted_at DESC);
 ```
+
+### Role-Separated Auth, Cookies & Rate Limiting (`server/auth.ts`)
+- **Threat model:** Public HTTPS URL (required by Web Bluetooth) used at a home party. Goals: keep guest printing 1-tap while preventing unauthenticated internet scanners or curious guests from scraping missions, draining the deck, spoofing printer telemetry, reading dealt history, or modifying missions.
+- **`HOST_PIN` requirement:** Required env var for authentication. If unset or empty, all auth-gated endpoints fail closed with `503 Service Unavailable`.
+- **Host Session (`qp_host_session`):** `POST /api/auth/verify` verifies `{ pin, remember?: boolean }` via SHA-256 + `crypto.timingSafeEqual`. Failed verifications are tracked in Postgres `auth_attempts` (shared across serverless instances): max **5 failures per IP per 60s** (`429` + `Retry-After`) plus global backoff when **> 20 failures/min** occur across all IPs (old rows > 10m pruned opportunistically). On success, issues a 32-byte random token (stored SHA-256 hashed in `sessions`) in an `HttpOnly; SameSite=Strict; Path=/api` cookie (`Secure` whenever served over HTTPS, omitted only on `http://localhost`), valid 12h (or 7d if `remember: true`). The PIN is never persisted in `localStorage`/`sessionStorage`, URLs, QR codes, or logs.
+- **One-Time Kiosk Enrollment (`qp_kiosk_session`):** Before the party, the host unlocks the tablet's Host Drawer with the PIN and taps **"Authorize This Kiosk"** (`POST /api/kiosk/enroll`, requires valid `qp_host_session` or valid PIN in body). Issues a 7-day revocable `HttpOnly; SameSite=Strict; Path=/api` cookie `qp_kiosk_session` (`role = 'kiosk'`). Guests then print with a single tap and never see a login. The host can also revoke all kiosk sessions from `/host` (`POST /api/kiosk/revoke-all`).
+- **Same-origin mutation guard:** All `POST`/`PATCH`/`DELETE` routes reject cross-origin `Origin` headers and `Sec-Fetch-Site: cross-site` requests with `403`.
+- **Separate endpoint quotas:** Netlify Function `rateLimit` protects `/api/*` plus lightweight per-role/per-endpoint limits (higher ceiling for kiosk reads/deals/telemetry, strict ceiling on auth verify).
 
 ### API Endpoints (`/api/*` via `netlify/functions/api.mts`)
 
-All JSON responses set `Cache-Control: no-store`.
+All JSON responses set `Cache-Control: no-store` and `Content-Type: application/json`.
 
-| Method & Path | Auth | Behavior |
+| Method & Path | Required Role | Behavior |
 |---|---|---|
-| `GET /api/state?since=<ver>` | Kiosk (public) | Returns `{ unchanged: true, version }` if `since` matches current `version`, else `{ unchanged: false, version, nextDirectiveNum, cooldownSeconds, missions }` (only non-deleted missions; does NOT expose `dealtLog`). |
-| `GET /api/host/state` | `X-Host-Pin` | Returns full host snapshot: `{ version, nextDirectiveNum, cooldownSeconds, printerStatus, missions, dealtLog }` (latest 100 dealt entries, newest first). |
-| `POST /api/auth/verify` | `X-Host-Pin` | Validates PIN via constant-time SHA-256 digest compare (`crypto.timingSafeEqual`). Returns `200 { ok: true }` or `401`. |
-| `POST /api/missions` | `X-Host-Pin` | Body `{ text, queueNext?: boolean }`. Sanitizes/validates 1–500 chars. Inserts with `enabled = true, in_deck = true` and optional `queue_order = COALESCE(MAX(queue_order), 0) + 1`. Bumps `version`. |
-| `PATCH /api/missions/:id` | `X-Host-Pin` | Body `{ text?, enabled?, queueNext? }`. Updating `enabled: false` also sets `in_deck = false, queue_order = NULL`; re-enabling sets `in_deck = true`. Toggling `queueNext: true` assigns next `queue_order` (and sets `enabled = true, in_deck = true`); `false` clears `queue_order`. Bumps `version`. |
-| `DELETE /api/missions/:id` | `X-Host-Pin` | Soft-deletes (`deleted_at = now(), enabled = false, in_deck = false, queue_order = NULL`). Bumps `version`. |
-| `POST /api/deck/deal` | Kiosk | Body `{ missionId, clientDirectiveNum?, idempotencyKey, dealtAt? }`. Transactional: if `idempotencyKey` already exists in `dealt_log`, returns existing record + current state. Otherwise looks up `missions` row (`deleted_at IS NULL`), copies `mission_text` server-side (never trusts client text), allocates `directiveNum = GREATEST(next_directive_num, COALESCE(clientDirectiveNum, next_directive_num))`, updates `next_directive_num = directiveNum + 1`, marks `in_deck = false, queue_order = NULL`, inserts `dealt_log`, and if zero active `enabled = true AND in_deck = true` missions remain, automatically reshuffles all active `enabled = true` missions back to `in_deck = true`. Bumps `version`. |
-| `POST /api/deck/reshuffle` | `X-Host-Pin` | Sets `in_deck = true, queue_order = NULL` for all non-deleted `enabled = true` missions. Bumps `version`. |
-| `POST /api/deck/reset` | `X-Host-Pin` | Restores all 39 canonical default missions (restoring original `text`, `enabled = true, in_deck = true, deleted_at = NULL, queue_order = NULL` via upsert), soft-deletes custom missions, resets `next_directive_num = 1`, clears `dealt_log`. Bumps `version`. |
-| `PATCH /api/settings` | `X-Host-Pin` | Body `{ cooldownSeconds }`, validated integer `0..30`. Bumps `version`. |
-| `POST /api/printer-status` | Kiosk | Body `{ connected, battery, name, firmware }` (strictly validated/clamped). Updates `party_state.printer_status` with server `updatedAt` without bumping deck `version`. |
+| `POST /api/auth/verify` | Public (rate-limited) | Body `{ pin, remember? }`. Sets `qp_host_session` cookie. Returns `200 { ok: true }` or `401`/`429`/`503`. |
+| `POST /api/auth/logout` | Host | Revokes current `qp_host_session` in `sessions` and clears cookie. |
+| `POST /api/kiosk/enroll` | Host (or valid `{ pin }`) | Issues revocable 7-day `qp_kiosk_session` cookie for the kiosk tablet. Returns `200 { ok: true }`. |
+| `POST /api/kiosk/revoke-all` | Host | Revokes all active `role = 'kiosk'` rows in `sessions`. |
+| `GET /api/state?since=<ver>` | Kiosk or Host | Allowlisted kiosk fields only: if `since === version`, returns `{ unchanged: true, version, resetEpoch }`; else `{ unchanged: false, version, resetEpoch, nextDirectiveNum, cooldownSeconds, missions }` where `missions` includes **only** `deleted_at IS NULL AND enabled = true` rows with fields `{ id, text, inDeck, queueOrder }`. Never returns disabled missions, `dealtLog`, or credentials. |
+| `GET /api/host/state?since=<ver>` | Host | If `since === version`, returns `{ unchanged: true, version, resetEpoch, printerStatus }` (always refreshes live telemetry!). Else returns `{ unchanged: false, version, resetEpoch, nextDirectiveNum, cooldownSeconds, printerStatus, missions, dealtLog }` (all non-deleted missions including disabled, ordered `queue_order ASC NULLS LAST, created_at ASC, id ASC`, + latest 100 `dealtLog` newest first). |
+| `POST /api/missions` | Host | Body `{ text, queueNext?: boolean }`. Sanitizes/validates 1–500 chars. Under `FOR UPDATE`: inserts `enabled = true, in_deck = true`, optional `queue_order = COALESCE(MAX(queue_order), 0) + 1`, bumps `version`, returns full host state. |
+| `PATCH /api/missions/:id` | Host | Body `{ text?, enabled?, queueNext?: boolean }`. Under `FOR UPDATE`: `enabled: false` sets `in_deck = false, queue_order = NULL`; `enabled: true` sets `in_deck = true`; `queueNext: true` sets `enabled = true, in_deck = true, queue_order = next`; `queueNext: false` sets `queue_order = NULL`. Bumps `version`, returns full host state. |
+| `DELETE /api/missions/:id` | Host | Under `FOR UPDATE`: soft-deletes (`deleted_at = now(), enabled = false, in_deck = false, queue_order = NULL`). Bumps `version`, returns full host state. |
+| `POST /api/deck/deal` | Kiosk or Host | Body `{ missionId, idempotencyKey (UUID v4), resetEpoch, printedDirectiveNum? (1..100000) }`. Under `FOR UPDATE`: (1) if `resetEpoch < party_state.reset_epoch`, returns `200 { discarded: true, reason: "stale_epoch", state: kioskSnapshot }`; (2) if `idempotencyKey` exists in `dealt_log`, returns `200 { duplicate: true, directiveNum, state: kioskSnapshot }` (same allowlisted kiosk fields); (3) looks up `missions` by `id` **including soft-deleted rows** (so an offline print of a later-deleted mission still records faithfully!) — returns `404` only if `id` does not exist at all; (4) allocates canonical `directiveNum = party_state.next_directive_num` and increments `next_directive_num`; (5) inserts `dealt_log` copying `mission_text` server-side with server `dealt_at = now()`; (6) if mission is still active, sets `in_deck = false, queue_order = NULL`; (7) if 0 active `enabled AND in_deck` missions remain, reshuffles all active `enabled` missions to `in_deck = true`; (8) bumps `version`, returns `200 { directiveNum, state: kioskSnapshot }`. |
+| `POST /api/deck/reshuffle` | Host | Under `FOR UPDATE`: sets `in_deck = true, queue_order = NULL` for all non-deleted `enabled = true` missions. Bumps `version`. |
+| `POST /api/deck/reset` | Host | Under `FOR UPDATE`: upserts all 39 canonical `default-01`..`default-39` missions (restoring original `text`, `enabled = true, in_deck = true, deleted_at = NULL, queue_order = NULL`), soft-deletes custom missions, increments `reset_epoch = reset_epoch + 1`, resets `next_directive_num = 1`, clears `dealt_log`, bumps `version`. |
+| `PATCH /api/settings` | Host | Body `{ cooldownSeconds }` (integer `0..30`). Under `FOR UPDATE`, updates and bumps `version`. |
+| `POST /api/printer-status` | Kiosk or Host | Body `{ connected: boolean, battery: number | null (0..100), name: string | null (<=64 chars), firmware: string | null (<=64 chars) }`. Updates `party_state.printer_status` with server-stamped `updatedAt` without bumping deck `version`. |
 
-### Security & Auth Rules
-- **Threat model:** Home party deployment on a public HTTPS URL (required by Web Bluetooth). Primary goal is preventing curious guests from tampering with the mission list or reading the dealt history while keeping the tablet kiosk zero-friction to open.
-- `HOST_PIN` environment variable is required for all `X-Host-Pin`-protected routes (`/api/auth/verify`, `/api/host/state`, `/api/missions*`, `/api/deck/reshuffle`, `/api/deck/reset`, `/api/settings`). If `HOST_PIN` is missing or empty, protected endpoints fail closed with `503 Service Unavailable`.
-- PIN comparison hashes both inputs with SHA-256 and compares with `crypto.timingSafeEqual` (no timing or length leak).
-- **Never embed the PIN in URLs or QR codes.** The tablet's Host Drawer QR code encodes only `<origin>/host`; the host enters the PIN on their phone once (stored in `sessionStorage`, or `localStorage` only if they check "Keep signed in on this phone").
-- **Cold-start schema bootstrap:** `server/db.ts` runs DDL (`CREATE TABLE IF NOT EXISTS ...`) once per function instance (cached promise) and seeds the 39 defaults inside a transaction gated by `INSERT INTO party_state (id) VALUES ('default') ON CONFLICT (id) DO NOTHING RETURNING id` — so concurrent cold starts never race and deleted defaults are never resurrected.
-- **Kiosk endpoints (`POST /api/deck/deal`, `POST /api/printer-status`):** Strictly validated inputs (`missionId` must match a live `missions` row; `mission_text` is copied server-side from Postgres; `printer_status` fields are type/length/range clamped), plus Netlify Function `rateLimit` protection on `/api/*`.
-- All SQL uses parameterized `@neondatabase/serverless` tagged templates (`sql\`...\``); no string interpolation.
-- Request bodies are capped at 8 KB; strings are trimmed and stripped of ASCII control characters (except spaces).
-- `netlify.toml` adds `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `X-Frame-Options: DENY`.
-
-### Sync & Offline Mechanics
-1. **Kiosk polling:** Polls `GET /api/state?since=<version>` every 2.5 seconds while visible (`document.visibilityState === 'visible'`). Always flushes any queued `pendingDeals` **before** applying a remote snapshot, and overlays any still-unflushed `pendingDeals` onto the local `in_deck` view so offline prints are never re-dealt before reconciliation.
-2. **Pre-print fresh check:** When a guest presses **PRINT MISSION**, the kiosk first flushes any `pendingDeals` (if online) and runs a quick `GET /api/state?since=<version>` with a **1200ms timeout** before selecting the mission. If the host added, queued, or deleted a mission a second ago, the tablet immediately reflects it. If offline or slow, it falls back seamlessly to its cached deck.
-3. **Deck selection rule:**
-   - First check enabled, non-deleted missions with `queue_order != null`, sorted by `queue_order ASC` (FIFO "Queue Next" priority).
-   - Otherwise pick uniformly at random from enabled, non-deleted missions with `in_deck === true`.
-   - If zero `in_deck` missions remain locally (e.g. offline cycle wrap), refill `in_deck = true` on all enabled missions and pick randomly.
-   - If zero enabled missions exist at all, show a clear `"NO ACTIVE DIRECTIVES — CONTACT HANDLER"` message without printing.
-4. **Failure-safe print commit:**
-   - The mission is **not** marked dealt until the BLE print job resolves cleanly.
-   - On success, the kiosk immediately marks it dealt locally (with a `crypto.randomUUID()` `idempotencyKey`), persists to `pendingDeals` in `localStorage`, and fires `POST /api/deck/deal`. On HTTP 200, removes it from `pendingDeals` and adopts the server snapshot. Any queued `pendingDeals` flush automatically on reconnect or next poll.
-5. **Local-only dev fallback:** If `/api/state` returns `404` or `503` (e.g., running `npm run dev` without `netlify dev` / `DATABASE_URL`), `PartyStore` cleanly detects local mode and uses `localStorage` + `BroadcastChannel('quest-printer-sync')` so `/` and `/host` still sync in real time across tabs on the same browser.
+### Sync, Ordering & Offline Resilience (`src/sync/remote-store.ts`)
+1. **Single-flight sync queue:** All poll, flush, and pre-print sync calls run sequentially through one queue so an older `GET /api/state` response can never overwrite a newer `POST /api/deck/deal` response.
+2. **Monotonic snapshot guard:** Remote snapshots are applied only when `(snap.resetEpoch > local.resetEpoch) || (snap.resetEpoch === local.resetEpoch && snap.version > local.version)`. Always verify `Content-Type: application/json` before parsing JSON.
+3. **Strict FIFO outbox flush:** `pendingDeals` flush sequentially in chronological order.
+   - `2xx` (including `{ discarded: true }` or `{ duplicate: true }`) OR terminal `4xx` (`400`, `404`, `409`, `422`) removes the entry so a poison-pill item can never wedge sync.
+   - `401` surfaces "Kiosk session expired — open Host Drawer to re-authorize" without dropping queued offline deals.
+   - Network error / `5xx` / `429` stops the flush loop and retries with exponential backoff (2s → 4s → 8s → 16s → max 30s).
+4. **Combined 1200ms pre-print sync budget:** When a guest taps **PRINT MISSION**, ONE shared `AbortController` with a **1200ms total timeout** wraps `flushPendingDeals()` + `GET /api/state?since=<ver>`. If aborted/timed out/offline, the kiosk immediately proceeds with its cached local deck.
+5. **Deck selection & offline cycle wrap (`src/missions/deck.ts`):**
+   - Overlay unflushed `pendingDeals` (from the current `resetEpoch`) onto the cached snapshot's `inDeck` flags.
+   - Priority 1: enabled missions with `queueOrder != null`, sorted `queueOrder ASC, id ASC` (FIFO).
+   - Priority 2: uniform random from enabled missions with `inDeck === true` (after pending overlay).
+   - Offline cycle wrap: if enabled missions exist (`> 0`) but every mission is already marked dealt/pending locally, wrap locally by treating all enabled missions as eligible again (ignoring already-completed local cycle deals) so offline printing never stalls.
+   - Local directive display number: `Math.max(snapshot.nextDirectiveNum, maxPendingPrintedNum + 1)`.
+   - Zero enabled missions: kiosk disables button and displays `"NO ACTIVE DIRECTIVES — CONTACT HANDLER"`.
+6. **Printer telemetry scoping:** Only a kiosk client that has connected/paired a BLE printer emits `POST /api/printer-status`. An unpaired/idle browser tab visiting `/` never sends `{ connected: false }` to avoid clobbering the real kiosk tablet's battery/online status.
+7. **Dev-only `local-store.ts`:** Activated **exclusively** when `import.meta.env.DEV` is true and either `VITE_LOCAL_ONLY=1` or the initial dev probe to `/api/state` returns `404` or non-JSON (`text/html` from Vite SPA fallback). In production builds (`!import.meta.env.DEV`), `local-store.ts` is completely unreachable: backend `503`/`5xx`/network errors keep the kiosk in `"Offline Cached"` mode and leave `/host` locked with a clear `"Server unavailable / misconfigured"` banner.
 
 ---
 
 ## 7. UI & UX Specification
 
 ### Kiosk Screen (`/`)
-- **Theme:** Classified dark espionage terminal — deep charcoal/obsidian background (`#0b0d10`), crisp off-white/bone ink (`#e8e4d9`), tactical amber (`#f59e0b`) and dossier crimson (`#dc2626`) accents, monospace headers + high-contrast sans body. Designed to look awesome in a dimly lit party room.
-- **Responsive:** Works cleanly in both portrait and landscape on Android phones and tablets without scrolling.
+- **Theme:** Classified dark espionage terminal (`#0b0d10` obsidian ground, `#e8e4d9` bone ink, `#f59e0b` tactical amber, `#dc2626` crimson accents).
+- **Enrollment banner:** If `GET /api/state` returns `401` (not yet enrolled on this tablet), displays a clean `"TERMINAL UNAUTHORIZED — HANDLER SETUP REQUIRED"` screen with a button to open the Host Drawer and enroll once with the Host PIN.
 - **Top Status Bar:**
-  - Left: small agency emblem (`FIELD TERMINAL // QP-01`) — **long-press 2 seconds or 5 rapid taps within 2.5 seconds** opens the local Host Drawer.
-  - Right: compact printer pill — green dot + battery `%` (when connected), `SIMULATOR` badge (in demo mode), or a prominent amber **`CONNECT PRINTER`** button (when disconnected), plus a subtle offline indicator if Wi-Fi is unreachable.
+  - Left: small agency emblem (`FIELD TERMINAL // QP-01`) — **2-second long-press or 5 rapid taps within 2.5 seconds** opens the Host Drawer.
+  - Right: printer pill (green dot + battery `%`, `SIMULATOR` badge, or amber `CONNECT PRINTER` button) + subtle offline indicator if sync is degraded.
 - **Centerpiece:**
-  - Framing header: `CLASSIFIED DISPATCH TERMINAL` and subtle active count (`39 DIRECTIVES LOADED`).
-  - One giant, tactile, illuminated physical-style button: **`PRINT MISSION`** (high touch target ≥ 220px × 220px circular or hefty rectangular dossier switch with pressed depression animation).
-- **Button States:**
-  - `idle` (connected or simulator): Ready to press.
-  - `disconnected`: Tapping either attempts silent reconnect (if previously paired) or prompts the browser BLE picker directly.
-  - `syncing` / `printing`: Animated terminal readout (`TRANSMITTING DIRECTIVE #14...`, pulsing progress bar). Button locked.
-  - `complete` (cooldown, default 5s): Bold **`DIRECTIVE #14 PRINTED`** + **`TEAR & CONCEAL`** + countdown bar (`NEXT AGENT IN 4s...`). **Mission text is NEVER shown on the kiosk screen.**
-  - `error`: Clear, non-scary retry message (`PRINTER CONNECTION LOST — TAP TO RECONNECT & RETRY`), preserving the undealt mission.
-- **Wake Lock:** Acquires `navigator.wakeLock.request('screen')` on first user interaction and re-acquires on `visibilitychange`.
+  - `CLASSIFIED DISPATCH TERMINAL` + subtle active count (`39 DIRECTIVES LOADED`).
+  - Giant tactile **`PRINT MISSION`** button (`≥ 220px × 220px`), disabled with clear message when `0` active directives exist.
+- **States:** `idle`, `disconnected` (tapping tries silent reconnect or opens BLE picker), `syncing`/`printing` (`TRANSMITTING DIRECTIVE #014...`), `complete` (cooldown default 5s: **`DIRECTIVE #014 PRINTED // TEAR & CONCEAL`** — mission text NEVER shown on kiosk!), `error` (`PRINTER CONNECTION LOST — TAP TO RECONNECT & RETRY`, mission preserved undealt).
+- **Wake Lock:** Acquires `navigator.wakeLock.request('screen')` on user interaction and re-acquires on `visibilitychange`.
 
-### Local Tablet Host Drawer (on `/`)
-Slide-over panel with close button and 3 tabs:
-1. **Printer Tab:**
-   - Connect / Disconnect button, "Scan All Devices" fallback checkbox, live device name, firmware, serial, and battery %.
-   - Darkness selector: `Light` / `Normal` / `Dark`.
-   - Tear-bar feed length slider: `40–180 dots` (default `96`).
-   - Print mode toggle: `Dossier Graphic (384px)` vs. `Plain Text Fallback`.
-   - Simulator / Demo Mode toggle + **Live 384px Slip Preview** (shows exact rendered monochrome bitmap of the last simulated or test slip!).
-   - **Test Print** button (prints a calibration slip with directive `#000` without consuming a real mission).
-   - Collapsible BLE diagnostics log (last 50 events/hex transitions).
-2. **Remote Host Tab:**
-   - Scannable **QR code** pointing to `<origin>/host` (rendered locally via a tiny SVG/Canvas QR generator — zero external network image dependency!) + copyable URL.
-   - Sync status (`Live Cloud Sync` vs. `Offline Cached` vs. `Local-Only Dev Mode`) + pending outbox count.
-3. **Deck / Emergency Local Tab:**
-   - Remaining count, quick Reprint button for last printed slip (in case of paper jam; replays local cached slip or host log), local cooldown override when offline.
+### Locked Local Tablet Host Drawer (on `/`)
+- Opening via the hidden gesture shows a **PIN unlock prompt** (skippable only in dev `local-store` mode). Auto-relocks immediately on drawer close or after **2 minutes of inactivity**, clearing slip previews and diagnostic logs from DOM/state.
+- Once unlocked, 3 tabs:
+  1. **Printer Tab:** Connect/Disconnect, "Scan All Devices" fallback toggle, device name/firmware/serial/battery, Darkness (`Light`/`Normal`/`Dark`), Tear-bar feed slider (`40–180 dots`, default `96`), Print mode (`Dossier Graphic` vs. `Plain Text`), **Simulator / Demo Mode** toggle (strictly local preview-only — never mutates remote deck or `pendingDeals`!) + live 384px slip preview, **Test Print** (`#000` calibration slip), BLE diagnostics log (last 50 entries).
+  2. **Remote Host Tab:** "Authorize / Re-authorize This Kiosk" button (`POST /api/kiosk/enroll`), locally rendered SVG QR code for `<origin>/host` (zero external network request, never embeds PIN), sync status + pending outbox count, and manual **"Check for App Update"** button (non-disruptive PWA update).
+  3. **Local / Recovery Tab:** **Reprint Last Slip** (reprints the locally cached last printed slip if paper jammed/ran out), local cooldown fallback when offline.
 
 ### Remote Host Phone Dashboard (`/host`)
-- **Auth Gate:** Clean PIN keypad / input (`ENTER HANDLER PIN`) verified via `POST /api/auth/verify`. (In local-only dev mode, shows a clear `"Local Dev Mode — No PIN Required"` banner.)
-- **Header Status Strip:**
-  - Remaining in deck (`27 / 39`), total dealt (`12`), printer telemetry (`PeriPage_E04E · 78% · Online 12s ago` or `Printer Offline`), and sync indicator.
-- **Quick Add Bar (always pinned near top):**
-  - Text input for new mission + **"Queue Next"** checkbox + **"Add"** button. Submitting immediately inserts into Neon Postgres and updates the tablet within ~2.5s (or immediately on next press).
-- **Missions List:**
-  - Search/filter (`All`, `In Deck`, `Dealt`, `Disabled`, `Queued`).
-  - Each mission row shows:
-    - Status badge (`QUEUED #1`, `IN DECK`, `DEALT`, `DISABLED`).
-    - Mission text (tap to inline edit).
-    - Quick actions: **Queue Next** star/arrow toggle, **Enable/Disable** switch, **Remove** (with 1-tap confirm or undo toast so you don't fat-finger delete at a party).
-- **History & Controls Tab:**
-  - Live dealt log (`#14 · 9:42 PM · Start a rumor about Nat`) with **Re-add to Deck** or **Queue Again** button.
-  - Cooldown duration selector (`0s`, `3s`, `5s`, `10s`).
-  - **Reshuffle Deck** button (returns all enabled missions to undealt without clearing history).
-  - **Reset to Default 39** button (two-step confirmation).
+- **Auth Gate:** Clean PIN input (`ENTER HANDLER PIN`) + "Keep signed in on this phone (7 days)" checkbox → `POST /api/auth/verify` (sets `HttpOnly` cookie). Shows rate-limit countdown on `429` and clear `"Server misconfigured / unavailable"` error on `503` (never falls back to local mode in prod).
+- **Live Polling:** Polls `GET /api/host/state?since=<ver>` every 3 seconds while visible (always receiving fresh `printerStatus`).
+- **Header Status Strip:** Remaining in deck (`27 / 39`), total dealt (`12`), printer telemetry (`PeriPage_E04E · 78% · Online 12s ago` or `Stale / Offline`), sync indicator, Logout button.
+- **Quick Add Bar:** Mission text input + **"Queue Next"** checkbox + **"Add"** button. All mission & device strings rendered strictly as React text nodes (no `dangerouslySetInnerHTML`).
+- **Missions Tab:** Search/filter (`All`, `Queued`, `In Deck`, `Dealt`, `Disabled`), inline edit, **Queue Next** toggle (`queueNext: true|false`), **Enable/Disable** switch, **Remove** (with 1-tap confirm).
+- **History & Controls Tab:** Live dealt log (`#014 · 9:42 PM · Start a rumor about Nat`) with **Queue Again** shortcut, cooldown selector (`0s`, `3s`, `5s`, `10s`), **Reshuffle Deck**, **Reset to Default 39** (two-step confirm), and **Revoke Kiosk Devices**.
 
 ---
 
 ## 8. PWA & Deployment Configuration
 
-- **`vite.config.ts`:** Vite + React + TypeScript + `vite-plugin-pwa` (or clean versioned service worker) caching the app shell and fonts for offline party operation, explicitly excluding `/api/*` from precache/stale cache (`NetworkOnly` for `/api/*`).
+- **`vite.config.ts`:** Vite + React + TypeScript + `vite-plugin-pwa`:
+  - `registerType: 'prompt'` (never silently auto-reloads the page mid-party and drops Web Bluetooth!).
+  - `workbox.navigateFallbackDenylist: [/^\/api\//]` so service worker navigation routing never hijacks `/api/*`.
+  - Runtime caching: `/api/*` explicitly `NetworkOnly`.
 - **`public/manifest.webmanifest`:** `display: "standalone"`, dark theme color `#0b0d10`, custom SVG/PNG spy-dossier icons.
 - **`netlify.toml`:**
   - `build.command = "npm run build"`, `build.publish = "dist"`, `functions.directory = "netlify/functions"`.
-  - SPA fallback rewrite (`/* -> /index.html` status 200) while `/api/*` routes cleanly to `netlify/functions/api.mts`.
-  - Security headers (`X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`).
-- **Environment variables (documented in `.env.example` and `README.md`):**
+  - Non-forced SPA fallback rewrite (`from = "/*"`, `to = "/index.html"`, `status = 200`, `force = false`) so Netlify Functions at `/api/*` always take precedence.
+  - No immutable caching on `/sw.js` or `/index.html` (`Cache-Control: no-cache`).
+  - Strict security headers on `/*`:
+    - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`
+    - `X-Content-Type-Options: nosniff`
+    - `Referrer-Policy: no-referrer`
+    - `X-Frame-Options: DENY`
+- **Environment variables (`.env.example` + `README.md`):**
   - `DATABASE_URL` — Neon Postgres connection string.
-  - `HOST_PIN` — Secret PIN for `/host` remote management.
+  - `HOST_PIN` — Secret PIN for `/host` and one-time kiosk enrollment.
 
 ---
 
 ## 9. Testing & Verification Strategy
 
-All core modules are pure TypeScript and covered by **Vitest + `@testing-library/react`** (fast, deterministic, zero hardware needed):
+Covered by **Vitest + `@testing-library/react` + `@electric-sql/pglite`** (fast, deterministic, real Postgres in-process, zero hardware required):
 
-1. **PeriPage Protocol & Flow Control (`src/printer/__tests__/protocol.test.ts`, `credit-pacer.test.ts`):**
-   - Exact hex bytes for queries (`10 ff 30 11`, `10 ff 20 f1`, `10 ff 20 f2`, `10 ff 50 f1`), concentration (`10 ff 10 00 xx`), reset (`10 ff fe 01`), raster band headers (`1d 76 30 00 30 00 <hLo> <hHi>` little-endian height), feed (`1b 4a <dots>`, including multi-command split when `dots > 255`), finalize (`10 ff fe 45`).
-   - Battery reply parser (`00 1b` → `27%`, bounds clamping, short/malformed packet handling).
-   - `ff03` credit state machine: `01 04` + `02 64 00` chunking, credit depletion & resumption on `01 01`, timeout rejection, fallback paced mode when no `ff03` handshake arrives, immediate rejection on disconnect.
-   - Plain-text fallback wrapping & non-ASCII sanitization (em-dashes, smart quotes → clean ASCII).
-2. **Rasterizer & Slip Renderer (`src/printer/__tests__/rasterizer.test.ts`, `src/slip/__tests__/text-wrap.test.ts`):**
-   - 384px width enforcement, MSB-first bit packing, threshold accuracy, exact 48-row band slicing for arbitrary heights (including non-multiples of 48).
-   - Word wrapping for short missions, longest mission (#31 / #39), and unbroken 60-character tokens.
-3. **Mission Deck & Offline Sync (`src/missions/__tests__/deck.test.ts`, `src/sync/__tests__/remote-store.test.ts`):**
-   - Full 39-mission cycle with zero repeats, automatic reshuffle on exhaustion, `queue_order` FIFO precedence over random draw, disabled/deleted exclusion, zero-enabled guard.
-   - Offline fallback to cached deck, `pendingDeals` outbox idempotent flush on reconnect, failed print rollback (mission stays in deck).
-4. **Backend Service & Auth (`server/__tests__/party-service.test.ts`, `server/__tests__/auth.test.ts`):**
-   - Constant-time PIN verification, missing `HOST_PIN` fails closed (503).
-   - Transactional deal copies `mission_text` server-side, deduplicates `idempotencyKey`, increments `directive_num`, auto-reshuffles on empty deck.
-   - Add / Queue Next / Edit / Disable / Soft-Delete / Reshuffle / Reset bump `version` monotonically.
+1. **PeriPage Protocol & Flow Control (`src/printer/__tests__/protocol.test.ts`, `credit-pacer.test.ts`, `peripage-client.test.ts`):**
+   - Exact hex bytes for queries, concentration, reset, 48-row raster band headers (`1d 76 30 00 30 00 <hLo> <hHi>`), feed (including `> 255` split), finalize, battery parser, and plain-text ASCII wrap.
+   - `CreditPacer` state machine: `01 04` + `02 64 00`, credit drain wait to `handshakeBaseline`, late handshake upgrade after 500ms, paced fallback mode (20B / 25ms), reset on reconnect, disconnect/timeout rejection.
+   - `PeriPageClient`: single-flight queue serializing concurrent queries + prints, keepalive skips when busy, 2s query timeout drains late `ff01` reply, 5s connect timeout, unified reconnect rediscovery, lock released only in `finally`.
+2. **Rasterizer & Slip Renderer (`src/printer/__tests__/rasterizer.test.ts`, `src/slip/__tests__/text-wrap.test.ts`, `dossier-renderer.test.ts`):**
+   - 384px width enforcement, MSB-first bit packing, `< 160` threshold, exact 48-row band slicing.
+   - Injectable `measureText` & mock `CanvasFactory` tests for short/long missions and oversized unbroken tokens.
+3. **Mission Deck & Remote Sync (`src/missions/__tests__/deck.test.ts`, `src/sync/__tests__/remote-store.test.ts`):**
+   - Full 39-mission no-repeat cycle, FIFO `queueOrder` precedence, offline cycle wrap when all missions are in `pendingDeals`, zero-enabled guard, local directive counter monotonicity.
+   - Single-flight queue ordering (late-landing older poll snapshot rejected), combined 1200ms `AbortController` pre-print timeout (tested with never-resolving fetch), FIFO outbox flush dropping terminal 4xx (delete-while-offline) and backing off on 5xx/429, dev-only local fallback vs. production `503`/HTML staying in remote offline-cached mode.
+4. **Backend Service, Real Postgres & Security (`server/__tests__/party-service.test.ts`, `server/__tests__/auth.test.ts`, `server/__tests__/api.test.ts`):**
+   - Runs against **real in-process Postgres via `@electric-sql/pglite`**: advisory-locked bootstrap + rejected-promise recovery, concurrent `deal` transactions with `FOR UPDATE`, duplicate `idempotencyKey` returning allowlisted kiosk fields, soft-deleted mission offline deal, `reset_epoch` discarding stale pre-reset deals, `printedDirectiveNum` bounding, queue FIFO tie-break, `queueNext: false`, and `0 enabled` guard.
+   - Role separation: unauthenticated `GET /api/state` / `POST /api/deck/deal` / `POST /api/printer-status` rejected `401`; kiosk cookie cannot access `/api/host/*` or mutate missions (`403`); host cookie sets `HttpOnly; SameSite=Strict`; `HOST_PIN` unset fails closed `503`; `auth_attempts` rate limit returns `429` after 5 failures; cross-origin `Origin` rejected `403`.
 5. **UI Integration (`src/__tests__/kiosk.test.tsx`, `src/__tests__/host.test.tsx`):**
-   - Kiosk button press prints via mock transport, hides mission text on kiosk screen (eyes-only assertion!), enforces cooldown, blocks concurrent presses, preserves mission on print error.
-   - Hidden emblem unlock opens Host Drawer; Simulator mode previews rendered slip.
-   - Host page PIN gate, real-time add/queue/remove actions, live state updates.
+   - Kiosk press prints via mock transport, never renders mission text on kiosk screen (eyes-only), enforces cooldown, preserves mission on print error, Simulator mode does NOT mutate remote deck/pendingDeals, unpaired tab does NOT emit `{ connected: false }` telemetry.
+   - Hidden emblem opens **locked** Host Drawer; PIN unlock enables preview/reprint/enrollment; closing or 2m idle timer relocks and clears sensitive DOM.
+   - Host page PIN gate, production 503 stays locked, real-time add/queue/unqueue/edit/disable/remove, live polling refreshes `printerStatus` even on `unchanged: true`.
 6. **Build Gate:** `npm test`, `npm run typecheck`, `npm run build` must all exit 0 cleanly.
