@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="20" fill="#0b0d10"/>
+  <rect x="10" y="10" width="108" height="108" rx="14" fill="none" stroke="#f59e0b" stroke-width="4"/>
+  <rect x="28" y="24" width="72" height="18" rx="3" fill="#dc2626"/>
+  <text x="64" y="37" text-anchor="middle" fill="#f8fafc" font-family="monospace" font-size="11" font-weight="700">TOP SECRET</text>
+  <rect x="30" y="50" width="68" height="44" rx="4" fill="#171b22" stroke="#e8e4d9" stroke-width="2.5"/>
+  <line x1="40" y1="64" x2="88" y2="64" stroke="#e8e4d9" stroke-width="3" stroke-linecap="round"/>
+  <line x1="40" y1="74" x2="78" y2="74" stroke="#f59e0b" stroke-width="3" stroke-linecap="round"/>
+  <line x1="40" y1="84" x2="66" y2="84" stroke="#9ca3af" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="90" cy="106" r="5" fill="#22c55e"/>
+</svg>
