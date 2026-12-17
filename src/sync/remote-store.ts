@@ -413,11 +413,15 @@ export class RemotePartyStore implements PartyStore {
   private setState(patch: Partial<KioskStoreState>): void {
     const previous = this.state;
     this.state = { ...previous, ...patch };
-    if (this.state.snapshot !== previous.snapshot) {
-      this.storage.setItem(SNAPSHOT_KEY, JSON.stringify(this.state.snapshot));
-    }
-    if (this.state.pendingDeals !== previous.pendingDeals) {
-      this.storage.setItem(PENDING_KEY, JSON.stringify(this.state.pendingDeals));
+    try {
+      if (this.state.snapshot !== previous.snapshot) {
+        this.storage.setItem(SNAPSHOT_KEY, JSON.stringify(this.state.snapshot));
+      }
+      if (this.state.pendingDeals !== previous.pendingDeals) {
+        this.storage.setItem(PENDING_KEY, JSON.stringify(this.state.pendingDeals));
+      }
+    } catch {
+      // Never abort state notification or wedge printing if storage quota is full.
     }
     this.listeners.forEach((listener) => listener());
   }

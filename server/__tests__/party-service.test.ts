@@ -181,3 +181,20 @@ test('host history is limited to the latest 100 deals in descending timestamp or
   expect(host.dealtLog.map(({ directiveNum }) => directiveNum))
     .toEqual(Array.from({ length: 100 }, (_, index) => 103 - index));
 });
+
+test('dealing an active mission marks only that mission inDeck=false while keeping the other 38 in deck', async () => {
+  const initial = await service.getKioskState();
+  if (initial.unchanged) throw new Error('Missing kiosk snapshot');
+  const deal = await service.dealMission({
+    missionId: 'default-07',
+    idempotencyKey: randomUUID(),
+    resetEpoch: initial.resetEpoch,
+  });
+  expect(deal.status).toBe(200);
+  if (deal.status !== 200) throw new Error('Expected 200');
+  const dealtMission = deal.body.state.missions.find((m) => m.id === 'default-07');
+  expect(dealtMission).toMatchObject({ id: 'default-07', inDeck: false, queueOrder: null });
+  const remainingInDeck = deal.body.state.missions.filter((m) => m.inDeck);
+  expect(remainingInDeck).toHaveLength(38);
+  expect(remainingInDeck.some((m) => m.id === 'default-07')).toBe(false);
+});

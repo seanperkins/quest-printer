@@ -157,3 +157,37 @@ test('host can edit the deck and revoke kiosk access before logging out', async 
   expect(logout.headers.getSetCookie()[0]).toContain('Max-Age=0');
   expect((await call('GET', '/host/state', undefined, headers)).status).toBe(401);
 });
+
+test('verify without remember sets 12h Max-Age=43200 cookie and ~12h session expiry', async () => {
+  const before = Date.now();
+  const host = await call('POST', '/auth/verify', { pin: '1234' });
+  expect(host.status).toBe(200);
+  const cookie = host.headers.getSetCookie().find((c) => c.startsWith('qp_host_session='))!;
+  expect(cookie).toContain('Max-Age=43200');
+  const { rows } = await db.query<{ expires_at: Date }>(
+    "SELECT expires_at FROM sessions WHERE role = 'host' ORDER BY created_at DESC LIMIT 1",
+  );
+  const ttlHours = (new Date(rows[0].expires_at).getTime() - before) / 3_600_000;
+  expect(ttlHours).toBeGreaterThan(11.5);
+  expect(ttlHours).toBeLessThan(12.5);
+});
+
+test('per-session endpoint quotas return 429 with Retry-After (kiosk GET at 181, host mutation at 61)', async () => {
+  const kiosk = await call('POST', '/kiosk/enroll', { pin: '1234' });
+  const kioskHeaders = { cookie: session(kiosk, 'kiosk') };
+  for (let i = 0; i < 180; i++) {
+    expect((await call('GET', '/state?since=1', undefined, kioskHeaders)).status).toBe(200);
+  }
+  const blockedRead = await call('GET', '/state?since=1', undefined, kioskHeaders);
+  expect(blockedRead.status).toBe(429);
+  expect(Number(blockedRead.headers.get('Retry-After'))).toBeGreaterThan(0);
+
+  const host = await call('POST', '/auth/verify', { pin: '1234' });
+  const hostHeaders = { cookie: session(host, 'host') };
+  for (let i = 0; i < 60; i++) {
+    expect((await call('PATCH', '/settings', { cooldownSeconds: 5 }, hostHeaders)).status).toBe(200);
+  }
+  const blockedMutation = await call('PATCH', '/settings', { cooldownSeconds: 5 }, hostHeaders);
+  expect(blockedMutation.status).toBe(429);
+  expect(Number(blockedMutation.headers.get('Retry-After'))).toBeGreaterThan(0);
+});

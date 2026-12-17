@@ -370,14 +370,18 @@ export function KioskPage({
         missionText: selection.mission.text,
       });
 
-      await store.recordLocalDeal({
-        idempotencyKey: crypto.randomUUID(),
-        missionId: selection.mission.id,
-        resetEpoch: snapshot.resetEpoch,
-        printedDirectiveNum: directiveNum,
-        missionText: selection.mission.text,
-        dealtAt: new Date().toISOString(),
-      });
+      try {
+        await store.recordLocalDeal({
+          idempotencyKey: crypto.randomUUID(),
+          missionId: selection.mission.id,
+          resetEpoch: snapshot.resetEpoch,
+          printedDirectiveNum: directiveNum,
+          missionText: selection.mission.text,
+          dealtAt: new Date().toISOString(),
+        });
+      } catch {
+        // Slip is physically printed; never wedge the kiosk button in printing state.
+      }
 
       if (cooldown <= 0) {
         setPhase({ kind: 'idle' });
