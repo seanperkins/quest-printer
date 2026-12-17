@@ -18,11 +18,14 @@ export function createNeonDatabase(connectionString: string): Database {
 
   async function withClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {
     const client = new Client(connectionString);
+    await client.connect();
     try {
-      await client.connect();
       return await fn(client);
     } finally {
-      await client.end();
+      await Promise.race([
+        client.end().catch(() => {}),
+        new Promise<void>((resolve) => setTimeout(resolve, 2000)),
+      ]);
     }
   }
 

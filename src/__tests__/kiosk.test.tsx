@@ -155,10 +155,21 @@ describe('KioskPage', () => {
     expect(store.reportPrinterStatus).not.toHaveBeenCalled();
   });
 
-  it('keeps Simulator mode local preview-only without consuming live deck or pendingDeals', async () => {
+  it('keeps Simulator mode local preview-only without calling prepareForPrint or consuming live deck', async () => {
     const transport = new MockPeriPageTransport();
     const client = new PeriPageClient(transport);
-    const { store, recordedDeals } = createFakeStore();
+    const { store, recordedDeals } = createFakeStore({
+      pendingDeals: [
+        {
+          idempotencyKey: '11111111-1111-4111-8111-111111111111',
+          missionId: 'm-1',
+          resetEpoch: 1,
+          printedDirectiveNum: 1,
+          missionText: 'Secret pineapple handshake with Nat',
+          dealtAt: '2026-12-17T19:00:00Z',
+        },
+      ],
+    });
 
     render(<KioskPage store={store} printerClient={client} initialSettings={{ simulatorMode: true }} />);
 
@@ -167,9 +178,85 @@ describe('KioskPage', () => {
     await waitFor(() => {
       expect(screen.getByText(/SIMULATED DIRECTIVE/i)).toBeInTheDocument();
     });
+    expect(store.prepareForPrint).not.toHaveBeenCalled();
     expect(recordedDeals).toHaveLength(0);
     expect(store.recordLocalDeal).not.toHaveBeenCalled();
     expect(screen.queryByText(/Secret pineapple handshake/i)).not.toBeInTheDocument();
+  });
+
+  it('prints Plain Text fallback even when canvas 2D context is unavailable, and recovers cleanly on graphic canvas failure', async () => {
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+    try {
+      const transport = new MockPeriPageTransport();
+      const client = new PeriPageClient(transport);
+      await client.connect();
+
+      const textStore = createFakeStore();
+      const { unmount } = render(
+        <KioskPage store={textStore.store} printerClient={client} initialSettings={{ printMode: 'text' }} />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: /PRINT MISSION/i }));
+      await waitFor(() => expect(screen.getByText(/DIRECTIVE #001 PRINTED/i)).toBeInTheDocument());
+      unmount();
+
+      const graphicStore = createFakeStore();
+      render(
+        <KioskPage store={graphicStore.store} printerClient={client} initialSettings={{ printMode: 'graphic' }} />,
+      );
+      fireEvent.click(screen.getByRole('button', { name: /PRINT MISSION/i }));
+      await waitFor(() => expect(screen.getByText(/PRINTER CONNECTION LOST/i)).toBeInTheDocument());
+      expect(graphicStore.recordedDeals).toHaveLength(0);
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+    }
+  });
+
+  it('stays LOCKED on reopen if drawer closed while online or offline PIN unlock was still in flight', async () => {
+    const transport = new MockPeriPageTransport();
+    const client = new PeriPageClient(transport);
+    const { store } = createFakeStore();
+    await saveDrawerVerifier('1234');
+
+    let resolveOnline!: (value: ActionResult) => void;
+    vi.mocked(store.enrollKiosk).mockImplementationOnce(
+      () => new Promise<ActionResult>((resolve) => { resolveOnline = resolve; }),
+    );
+
+    render(<KioskPage store={store} printerClient={client} />);
+    const emblem = screen.getByRole('button', { name: /FIELD TERMINAL/i });
+
+    // Online race: submit, close before response arrives, resolve ok, reopen -> MUST be LOCKED.
+    for (let i = 0; i < 5; i++) fireEvent.click(emblem);
+    fireEvent.change(screen.getByLabelText(/Handler PIN/i), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: /UNLOCK & AUTHORIZE KIOSK/i }));
+    fireEvent.click(screen.getByRole('button', { name: /CLOSE/i }));
+
+    await act(async () => {
+      resolveOnline({ ok: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    for (let i = 0; i < 5; i++) fireEvent.click(emblem);
+    expect(screen.getByText(/HANDLER CONSOLE \/\/ LOCKED/i)).toBeInTheDocument();
+
+    // Offline race: submit, close before network failure arrives, reject/network -> reopen MUST be LOCKED.
+    let resolveOffline!: (value: ActionResult) => void;
+    vi.mocked(store.enrollKiosk).mockImplementationOnce(
+      () => new Promise<ActionResult>((resolve) => { resolveOffline = resolve; }),
+    );
+    fireEvent.change(screen.getByLabelText(/Handler PIN/i), { target: { value: '1234' } });
+    fireEvent.click(screen.getByRole('button', { name: /UNLOCK & AUTHORIZE KIOSK/i }));
+    fireEvent.click(screen.getByRole('button', { name: /CLOSE/i }));
+
+    await act(async () => {
+      resolveOffline({ ok: false, kind: 'network', message: 'Offline' });
+      await new Promise((r) => setTimeout(r, 80));
+    });
+
+    for (let i = 0; i < 5; i++) fireEvent.click(emblem);
+    expect(screen.getByText(/HANDLER CONSOLE \/\/ LOCKED/i)).toBeInTheDocument();
   });
 
   it('opens locked Host Drawer on 5 rapid emblem taps, unlocks via /api/kiosk/enroll only, and handles 401/429/503 vs offline recovery', async () => {

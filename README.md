@@ -16,7 +16,7 @@ A secret-agent party mission dispenser built for an **Android tablet/phone (Chro
 2. **Deploy to Netlify** (this repo includes `netlify.toml` configured for Node 22, Netlify Functions v2, non-forced SPA rewrite, and strict CSP headers).
 3. **Set environment variables in Netlify** (scoped to **Functions**):
    - `DATABASE_URL` — Neon Postgres connection string (`postgres://...?sslmode=require`)
-   - `HOST_PIN` — Secret PIN used to sign into `/host` and enroll the kiosk tablet once before the party.
+   - `HOST_PIN` — Secret PIN used to sign into `/host` and enroll the kiosk tablet once before the party. Use a strong PIN/passphrase (6+ digits or alphanumeric) since the enrolled tablet caches a salted PBKDF2 verifier for offline paper-jam recovery.
    - *(Note: The shared per-IP PIN rate limit is 5 failed attempts per 60s across devices on the same home Wi-Fi NAT; once enrolled, the kiosk's session cookie bypasses the global unauthenticated backoff.)*
 4. **Party-night setup (30 seconds):**
    - Open the HTTPS Netlify URL in **Chrome on the Android tablet** (optional: tap *Add to Home Screen* for fullscreen PWA mode).

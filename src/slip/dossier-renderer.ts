@@ -40,25 +40,8 @@ const TEXT_X = EDGE + OUTER_BORDER + BORDER_GAP + INNER_BORDER + PADDING;
 const TEXT_WIDTH = WIDTH - 2 * TEXT_X;
 const LONG_MISSION_CHARS = 110;
 
-/** Stand-in for environments with no canvas at all (jsdom, node): renders a blank slip. */
-function stubCanvas(width: number, height: number): SlipCanvas {
-  const context: SlipContext = {
-    fillStyle: '',
-    font: '',
-    textAlign: 'left',
-    textBaseline: 'top',
-    fillRect: () => {},
-    fillText: () => {},
-    measureText: (text) => ({ width: text.length * 12 }),
-    getImageData: (_x, _y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4).fill(255) }),
-  };
-  return { width, height, getContext: () => context };
-}
-
-const defaultFactory: CanvasFactory = (width, height) => {
-  if (typeof CanvasRenderingContext2D === 'undefined') return stubCanvas(width, height);
-  return Object.assign(document.createElement('canvas'), { width, height });
-};
+const defaultFactory: CanvasFactory = (width, height) =>
+  Object.assign(document.createElement('canvas'), { width, height });
 
 function contextOf(canvas: SlipCanvas): SlipContext {
   const context = canvas.getContext('2d');

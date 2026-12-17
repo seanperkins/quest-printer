@@ -90,10 +90,18 @@ describe('CreditPacer', () => {
     expect(pacer.inFlightCreditWrites).toBe(0);
   });
 
-  it('holds drain until credit-mode writes are acknowledged after a late handshake', async () => {
+  it('holds drain until credit-mode writes are acknowledged after a late handshake (absorbing fallback ack)', async () => {
     const { pacer, log, sizes, write } = setup();
     void pacer.waitForInit();
     await vi.advanceTimersByTimeAsync(500);
+    void pacer.sendPayload(new Uint8Array(20), write);
+    await vi.advanceTimersByTimeAsync(100);
+
+    // A 01 01 ack for a fallback write must not falsely upgrade fallback mode to credit mode.
+    pacer.handleFlowNotification(grant(1));
+    expect(pacer.mode).toBe('fallback');
+
+    // Send another fallback chunk whose ack will arrive after the late handshake.
     void pacer.sendPayload(new Uint8Array(20), write);
     await vi.advanceTimersByTimeAsync(100);
 
@@ -102,10 +110,17 @@ describe('CreditPacer', () => {
     expect(log.some((line) => line.includes('upgraded to credit mode'))).toBe(true);
 
     await pacer.sendPayload(new Uint8Array(4), write);
-    expect(sizes).toEqual([20, 4]);
+    expect(sizes).toEqual([20, 20, 4]);
     const drained = track(pacer.waitForDrain());
     await vi.advanceTimersByTimeAsync(100);
     expect(drained.done).toBe(false);
+
+    // First grant(1) is absorbed by the unacked fallback chunk; credit-mode write is still in flight.
+    pacer.handleFlowNotification(grant(1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drained.done).toBe(false);
+
+    // Second grant(1) acknowledges the credit-mode write and resolves drain.
     pacer.handleFlowNotification(grant(1));
     await vi.advanceTimersByTimeAsync(0);
     expect(drained.done).toBe(true);

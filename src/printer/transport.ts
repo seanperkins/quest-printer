@@ -1,6 +1,6 @@
 import { parseFlowControl } from './protocol';
 
-export const WRITE_TIMEOUT_MS = 3000;
+const WRITE_TIMEOUT_MS = 3000;
 const CREDIT_TIMEOUT_MS = 3000;
 const FALLBACK_CHUNK_BYTES = 20;
 const FALLBACK_DELAY_MS = 25;
@@ -73,6 +73,7 @@ export class CreditPacer {
   private waiters = new Set<Waiter>();
   private epoch = 0;
   private abortError: Error = new PrinterDisconnectedError();
+  private unackedFallbackWrites = 0;
 
   constructor(private log: (message: string) => void = () => {}) {}
 
@@ -81,6 +82,7 @@ export class CreditPacer {
     this.credits = 0;
     this.handshakeBaseline = 0;
     this.inFlightCreditWrites = 0;
+    this.unackedFallbackWrites = 0;
     this.maxChunkBytes = DEFAULT_CHUNK_BYTES;
     this.mode = 'initializing';
   }
@@ -99,14 +101,21 @@ export class CreditPacer {
       return;
     }
     if (event.count === 0) return;
-    this.credits += event.count;
+    let granted = event.count;
+    if (this.mode === 'credit' || granted === 1) {
+      const absorbed = Math.min(granted, this.unackedFallbackWrites);
+      this.unackedFallbackWrites -= absorbed;
+      granted -= absorbed;
+      if (granted === 0) return;
+    }
+    this.credits += granted;
     if (this.mode === 'credit') {
-      this.inFlightCreditWrites = Math.max(0, this.inFlightCreditWrites - event.count);
+      this.inFlightCreditWrites = Math.max(0, this.inFlightCreditWrites - granted);
     } else {
       // The first grant is the handshake, not an acknowledgement of anything we sent.
       if (this.mode === 'fallback') this.log('Late ff03 handshake: upgraded to credit mode');
       this.mode = 'credit';
-      this.handshakeBaseline = event.count;
+      this.handshakeBaseline = granted;
     }
     for (const waiter of [...this.waiters]) waiter.check();
   }
@@ -135,7 +144,9 @@ export class CreditPacer {
     while (offset < payload.length) {
       assertLive();
       const paced = this.mode === 'fallback';
-      if (!paced) {
+      if (paced) {
+        this.unackedFallbackWrites += 1;
+      } else {
         await this.waitUntil(() => this.credits > 0, CREDIT_TIMEOUT_MS, 'printer credit');
         assertLive();
         this.credits -= 1;

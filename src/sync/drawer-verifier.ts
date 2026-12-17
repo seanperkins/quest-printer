@@ -1,6 +1,36 @@
 export const DRAWER_VERIFIER_KEY = 'qp_drawer_verifier';
+const OFFLINE_BACKOFF_KEY = 'qp_drawer_offline_backoff';
 
 const ITERATIONS = 100_000;
+const MAX_OFFLINE_FAILURES = 5;
+const BASE_LOCKOUT_MS = 60_000;
+const MAX_LOCKOUT_MS = 300_000;
+
+interface OfflineBackoffState {
+  failures: number;
+  lockedUntil: number;
+}
+
+function readBackoff(storage: Storage): OfflineBackoffState {
+  try {
+    const parsed = JSON.parse(storage.getItem(OFFLINE_BACKOFF_KEY) ?? 'null');
+    if (typeof parsed?.failures === 'number' && typeof parsed?.lockedUntil === 'number') {
+      return { failures: parsed.failures, lockedUntil: parsed.lockedUntil };
+    }
+  } catch {
+    // ignore corrupt backoff
+  }
+  return { failures: 0, lockedUntil: 0 };
+}
+
+export function getOfflineUnlockRetryAfterSeconds(
+  storage: Storage = localStorage,
+  nowMs = Date.now(),
+): number {
+  const { lockedUntil } = readBackoff(storage);
+  if (lockedUntil <= nowMs) return 0;
+  return Math.ceil((lockedUntil - nowMs) / 1000);
+}
 
 async function deriveKey(pin: string, salt: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
   const { subtle } = globalThis.crypto;
@@ -42,7 +72,9 @@ export async function saveDrawerVerifier(
 export async function verifyDrawerPinOffline(
   pin: string,
   storage: Storage = localStorage,
+  nowMs = Date.now(),
 ): Promise<boolean> {
+  if (getOfflineUnlockRetryAfterSeconds(storage, nowMs) > 0) return false;
   const record = readRecord(storage);
   if (!record) return false;
   try {
@@ -50,10 +82,21 @@ export async function verifyDrawerPinOffline(
     const actual = await deriveKey(pin, fromBase64(record.salt));
     let diff = expected.length ^ actual.length;
     for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
-    return diff === 0;
+    if (diff === 0) {
+      storage.removeItem(OFFLINE_BACKOFF_KEY);
+      return true;
+    }
   } catch {
     return false;
   }
+  const prev = readBackoff(storage);
+  const failures = prev.failures + 1;
+  const lockedUntil =
+    failures >= MAX_OFFLINE_FAILURES
+      ? nowMs + Math.min(MAX_LOCKOUT_MS, BASE_LOCKOUT_MS * 2 ** (failures - MAX_OFFLINE_FAILURES))
+      : 0;
+  storage.setItem(OFFLINE_BACKOFF_KEY, JSON.stringify({ failures, lockedUntil }));
+  return false;
 }
 
 export function hasDrawerVerifier(storage: Storage = localStorage): boolean {
@@ -62,4 +105,5 @@ export function hasDrawerVerifier(storage: Storage = localStorage): boolean {
 
 export function clearDrawerVerifier(storage: Storage = localStorage): void {
   storage.removeItem(DRAWER_VERIFIER_KEY);
+  storage.removeItem(OFFLINE_BACKOFF_KEY);
 }

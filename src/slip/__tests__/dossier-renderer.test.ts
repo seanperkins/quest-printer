@@ -1,5 +1,4 @@
 import { DEFAULT_MISSIONS } from '../../../shared/default-missions';
-import { rasterizeImageData } from '../../printer/rasterizer';
 import { renderDossierSlip, type CanvasFactory } from '../dossier-renderer';
 
 interface TextDraw {
@@ -52,10 +51,6 @@ const textOf = (draws: TextDraw[]) => draws.map((d) => d.text);
 const body = (draws: TextDraw[]) => draws.filter((d) => d.font.includes('system-ui'));
 
 describe('renderDossierSlip', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
   it('returns a 384px slip whose image data matches its height', () => {
     const { result, sizes } = render('Do a yoga pose');
     expect(result.width).toBe(384);
@@ -123,14 +118,7 @@ describe('renderDossierSlip', () => {
     expect(textOf(render('Calibration', { isTestPrint: true }).texts)).toContain('DIRECTIVE #000');
   });
 
-  it('falls back to a blank stub where the environment has no canvas', () => {
-    const result = renderDossierSlip({ directiveNum: 1, missionText: 'Do a yoga pose' });
-    expect(result.previewDataUrl).toBeNull();
-    expect(rasterizeImageData(result.imageData)).toHaveLength(result.height * 48);
-  });
-
-  it('throws rather than printing blank when a real canvas has no 2d context', () => {
-    vi.stubGlobal('CanvasRenderingContext2D', class {});
+  it('throws rather than printing blank when a canvas has no 2d context', () => {
     const canvasFactory: CanvasFactory = (width, height) => ({ width, height, getContext: () => null });
     expect(() => renderDossierSlip({ directiveNum: 1, missionText: 'x', canvasFactory })).toThrow(/2d context/);
   });

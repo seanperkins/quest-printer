@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PrinterSettings } from '../../shared/types';
-import { HostDrawer, type LastPrintedSlip } from '../components/HostDrawer';
+import { HostDrawer, type LastPrintedSlip, type SimulatorPreview } from '../components/HostDrawer';
 import {
   computeLocalNextDirectiveNum,
   countRemainingInDeck,
@@ -32,7 +32,6 @@ function loadSettings(overrides?: Partial<PrinterSettings>): PrinterSettings {
       return { ...DEFAULT_SETTINGS, ...parsed, ...overrides };
     }
   } catch {
-    // ignore storage errors
   }
   return { ...DEFAULT_SETTINGS, ...overrides };
 }
@@ -67,7 +66,7 @@ export function KioskPage({
   const [phase, setPhase] = useState<DispatchPhase>({ kind: 'idle' });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [lastPrintedSlip, setLastPrintedSlip] = useState<LastPrintedSlip | null>(null);
-  const [simulatorPreview, setSimulatorPreview] = useState<LastPrintedSlip | null>(null);
+  const [simulatorPreview, setSimulatorPreview] = useState<SimulatorPreview | null>(null);
   const [offlineCooldown, setOfflineCooldown] = useState<number>(5);
 
   const hasEverPairedRef = useRef<boolean>(printerClient.getState().connected);
@@ -113,7 +112,6 @@ export function KioskPage({
     return () => clearInterval(timer);
   }, [printerState.connected, printerState.battery, printerState.name, printerState.firmware, printerClient, store]);
 
-  // Cooldown countdown tick.
   useEffect(() => {
     if (phase.kind !== 'complete') return;
     if (phase.remainingSec <= 0) {
@@ -161,7 +159,6 @@ export function KioskPage({
       try {
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
       } catch {
-        // ignore storage errors
       }
       return next;
     });
@@ -180,40 +177,33 @@ export function KioskPage({
   }
 
   async function handleTestPrint() {
-    const rendered = renderDossierSlip({
-      directiveNum: 0,
-      missionText: 'CALIBRATION SLIP — PERIPAGE THERMAL LINK NOMINAL. TEAR ALONG DOTTED LINE.',
-      isTestPrint: true,
-    });
+    const text = 'CALIBRATION SLIP — PERIPAGE THERMAL LINK NOMINAL. TEAR ALONG DOTTED LINE.';
     if (settings.simulatorMode) {
-      setSimulatorPreview({
-        directiveNum: 0,
-        missionText: 'CALIBRATION SLIP — PERIPAGE THERMAL LINK NOMINAL.',
-        previewDataUrl: rendered.previewDataUrl,
-      });
+      const rendered = renderDossierSlip({ directiveNum: 0, missionText: text, isTestPrint: true });
+      setSimulatorPreview({ directiveNum: 0, missionText: text, previewDataUrl: rendered.previewDataUrl });
       return;
     }
     if (settings.printMode === 'text') {
-      await printerClient.printTextSlip(
-        0,
-        'CALIBRATION SLIP — PERIPAGE THERMAL LINK NOMINAL.',
-        { darkness: settings.darkness, feedDots: settings.feedDots },
-      );
-    } else {
-      await printerClient.printGraphicSlip(rendered.imageData, {
+      await printerClient.printTextSlip(0, text, {
         darkness: settings.darkness,
         feedDots: settings.feedDots,
       });
+      return;
     }
+    const rendered = renderDossierSlip({ directiveNum: 0, missionText: text, isTestPrint: true });
+    await printerClient.printGraphicSlip(rendered.imageData, {
+      darkness: settings.darkness,
+      feedDots: settings.feedDots,
+    });
   }
 
   async function handleReprintLast() {
     if (!lastPrintedSlip) return;
-    const rendered = renderDossierSlip({
-      directiveNum: lastPrintedSlip.directiveNum,
-      missionText: lastPrintedSlip.missionText,
-    });
     if (settings.simulatorMode) {
+      const rendered = renderDossierSlip({
+        directiveNum: lastPrintedSlip.directiveNum,
+        missionText: lastPrintedSlip.missionText,
+      });
       setSimulatorPreview({
         directiveNum: lastPrintedSlip.directiveNum,
         missionText: lastPrintedSlip.missionText,
@@ -226,12 +216,16 @@ export function KioskPage({
         darkness: settings.darkness,
         feedDots: settings.feedDots,
       });
-    } else {
-      await printerClient.printGraphicSlip(rendered.imageData, {
-        darkness: settings.darkness,
-        feedDots: settings.feedDots,
-      });
+      return;
     }
+    const rendered = renderDossierSlip({
+      directiveNum: lastPrintedSlip.directiveNum,
+      missionText: lastPrintedSlip.missionText,
+    });
+    await printerClient.printGraphicSlip(rendered.imageData, {
+      darkness: settings.darkness,
+      feedDots: settings.feedDots,
+    });
   }
 
   function handleEmblemClick() {
@@ -269,12 +263,13 @@ export function KioskPage({
     void requestWakeLock();
 
     try {
-      // Ensure BLE connection when not in Simulator mode.
       if (!settings.simulatorMode && !printerClient.getState().connected) {
         setPhase({ kind: 'connecting' });
         try {
           if (hasEverPairedRef.current) {
             await printerClient.reconnect();
+            await printerClient.queryInfo();
+            printerClient.startKeepalive();
           } else {
             await handleConnectPrinter();
           }
@@ -291,8 +286,9 @@ export function KioskPage({
         }
       }
 
-      // Fresh pre-print check (combined 1200ms AbortController budget).
-      const snapshot = (await store.prepareForPrint()) ?? store.getState().snapshot;
+      const snapshot = settings.simulatorMode
+        ? store.getState().snapshot
+        : (await store.prepareForPrint()) ?? store.getState().snapshot;
       if (!snapshot || snapshot.missions.length === 0) {
         setPhase({
           kind: 'error',
@@ -314,28 +310,33 @@ export function KioskPage({
       const directiveNum = computeLocalNextDirectiveNum(snapshot, currentPending);
       setPhase({ kind: 'printing', directiveNum });
 
-      const rendered = renderDossierSlip({
-        directiveNum,
-        missionText: selection.mission.text,
-      });
-
       const cooldown =
         storeState.syncHealth === 'offline' ? offlineCooldown : snapshot.cooldownSeconds;
 
-      // Simulator mode is strictly local preview-only: never consumes live deck or pendingDeals.
       if (settings.simulatorMode) {
-        setSimulatorPreview({
-          directiveNum,
-          missionText: selection.mission.text,
-          previewDataUrl: rendered.previewDataUrl,
-        });
-        setPhase({
-          kind: 'complete',
-          directiveNum,
-          simulated: true,
-          remainingSec: Math.max(1, cooldown),
-          totalSec: Math.max(1, cooldown),
-        });
+        try {
+          const rendered = renderDossierSlip({
+            directiveNum,
+            missionText: selection.mission.text,
+          });
+          setSimulatorPreview({
+            directiveNum,
+            missionText: selection.mission.text,
+            previewDataUrl: rendered.previewDataUrl,
+          });
+          setPhase({
+            kind: 'complete',
+            directiveNum,
+            simulated: true,
+            remainingSec: Math.max(1, cooldown),
+            totalSec: Math.max(1, cooldown),
+          });
+        } catch {
+          setPhase({
+            kind: 'error',
+            message: 'RENDER FAILED — SWITCH TO PLAIN TEXT MODE IN DRAWER',
+          });
+        }
         return;
       }
 
@@ -346,6 +347,10 @@ export function KioskPage({
             feedDots: settings.feedDots,
           });
         } else {
+          const rendered = renderDossierSlip({
+            directiveNum,
+            missionText: selection.mission.text,
+          });
           await printerClient.printGraphicSlip(rendered.imageData, {
             darkness: settings.darkness,
             feedDots: settings.feedDots,
@@ -359,11 +364,10 @@ export function KioskPage({
         return;
       }
 
-      // Only mark dealt AFTER BLE transfer & credit drain succeed!
+      // Only mark dealt after BLE transfer and credit drain succeed.
       setLastPrintedSlip({
         directiveNum,
         missionText: selection.mission.text,
-        previewDataUrl: rendered.previewDataUrl,
       });
 
       await store.recordLocalDeal({

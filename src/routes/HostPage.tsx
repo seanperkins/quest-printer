@@ -85,7 +85,14 @@ export function HostPage({ store, pollIntervalMs = 3000 }: HostPageProps) {
         return;
       }
 
-      setStatusMessage(result.message);
+      const errMsg =
+        result.kind === 'network'
+          ? 'Server unavailable (network error). Check Wi-Fi and retry.'
+          : result.message || 'Unable to reach handler console.';
+      if (!incremental || !versionRef.current) {
+        setAuthError(errMsg);
+      }
+      setStatusMessage(errMsg);
     },
     [store],
   );
@@ -133,10 +140,17 @@ export function HostPage({ store, pollIntervalMs = 3000 }: HostPageProps) {
   }
 
   async function handleLogout() {
-    await store.logoutHost();
-    setAuthLocked(true);
-    setSnapshot(null);
-    versionRef.current = undefined;
+    const res = await store.logoutHost();
+    if (res.ok || (res.kind === 'http' && res.status === 401)) {
+      setAuthLocked(true);
+      setSnapshot(null);
+      versionRef.current = undefined;
+      setStatusMessage(null);
+      return;
+    }
+    setStatusMessage(
+      'Sign-out failed — your session may still be active on this device. Retry when online.',
+    );
   }
 
   async function handleAddMission(e: React.FormEvent) {

@@ -1,6 +1,7 @@
 import {
   DRAWER_VERIFIER_KEY,
   clearDrawerVerifier,
+  getOfflineUnlockRetryAfterSeconds,
   hasDrawerVerifier,
   saveDrawerVerifier,
   verifyDrawerPinOffline,
@@ -46,4 +47,20 @@ describe('drawer verifier', () => {
       await expect(verifyDrawerPinOffline('1234', storage)).resolves.toBe(false);
     },
   );
+
+  it('locks offline PIN checks after 5 wrong attempts and resets after lockout + success', async () => {
+    const storage = memoryStorage();
+    await saveDrawerVerifier('1234', storage);
+    const t0 = 1_000_000;
+
+    for (let i = 0; i < 5; i++) {
+      await expect(verifyDrawerPinOffline('0000', storage, t0 + i * 100)).resolves.toBe(false);
+    }
+    expect(getOfflineUnlockRetryAfterSeconds(storage, t0 + 500)).toBeGreaterThan(0);
+    // Even the right PIN is blocked during the lockout window.
+    await expect(verifyDrawerPinOffline('1234', storage, t0 + 500)).resolves.toBe(false);
+    // After the 60s lockout expires, the right PIN succeeds and clears backoff.
+    await expect(verifyDrawerPinOffline('1234', storage, t0 + 61_000)).resolves.toBe(true);
+    expect(getOfflineUnlockRetryAfterSeconds(storage, t0 + 61_000)).toBe(0);
+  });
 });

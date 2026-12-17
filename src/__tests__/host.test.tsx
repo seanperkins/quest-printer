@@ -250,4 +250,34 @@ describe('HostPage', () => {
       { timeout: 1000 },
     );
   });
+
+  it('does not claim sign-out when logoutHost fails on network/5xx error', async () => {
+    const { store } = createHostStore();
+    vi.mocked(store.logoutHost).mockResolvedValueOnce({
+      ok: false,
+      kind: 'network',
+      message: 'Network error',
+    });
+
+    render(<HostPage store={store} />);
+    await waitFor(() => expect(screen.getByText(/Start a rumor about Nat/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /SIGN OUT/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/Sign-out failed/i);
+    });
+    // Still on the authenticated console so the user knows their session was NOT revoked.
+    expect(screen.getByText(/Start a rumor about Nat/i)).toBeInTheDocument();
+  });
+
+  it('shows server unavailable alert on first-load network failure instead of silent PIN gate', async () => {
+    const { store } = createHostStore({
+      initialFetchResult: { ok: false, kind: 'network', message: 'Network error' },
+    });
+
+    render(<HostPage store={store} />);
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/Server unavailable/i);
+    });
+  });
 });

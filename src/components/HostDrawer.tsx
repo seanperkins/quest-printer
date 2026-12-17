@@ -3,6 +3,7 @@ import type { DarknessLevel, PrintMode, PrinterSettings } from '../../shared/typ
 import type { PrinterState } from '../printer';
 import type { KioskStoreState, PartyStore } from '../sync';
 import {
+  getOfflineUnlockRetryAfterSeconds,
   hasDrawerVerifier,
   saveDrawerVerifier,
   verifyDrawerPinOffline,
@@ -12,6 +13,9 @@ import { QrCode } from './QrCode';
 export interface LastPrintedSlip {
   directiveNum: number;
   missionText: string;
+}
+
+export interface SimulatorPreview extends LastPrintedSlip {
   previewDataUrl: string | null;
 }
 
@@ -28,7 +32,7 @@ export interface HostDrawerProps {
   onTestPrint: () => Promise<void>;
   onReprintLast: () => Promise<void>;
   lastPrintedSlip: LastPrintedSlip | null;
-  simulatorPreview: LastPrintedSlip | null;
+  simulatorPreview: SimulatorPreview | null;
   offlineCooldown: number;
   onOfflineCooldownChange: (seconds: number) => void;
   updateAvailable?: boolean;
@@ -70,9 +74,12 @@ export function HostDrawer({
   const [showLogs, setShowLogs] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lockGenRef = useRef(0);
 
   const lockNow = useCallback(() => {
+    lockGenRef.current += 1;
     setUnlockMode('locked');
+    setSubmitting(false);
     setPin('');
     setAuthError(null);
     setActionMsg(null);
@@ -95,6 +102,8 @@ export function HostDrawer({
     }
     if (storeState.mode === 'local-dev') {
       setUnlockMode('local-dev');
+    } else {
+      lockNow();
     }
   }, [open, storeState.mode, lockNow]);
 
@@ -115,14 +124,17 @@ export function HostDrawer({
   async function handleUnlock(e: React.FormEvent) {
     e.preventDefault();
     if (!pin.trim() || submitting) return;
+    const gen = lockGenRef.current;
     setSubmitting(true);
     setAuthError(null);
 
     const submitted = pin;
     try {
       const result = await store.enrollKiosk(submitted);
+      if (gen !== lockGenRef.current) return;
       if (result.ok) {
         await saveDrawerVerifier(submitted);
+        if (gen !== lockGenRef.current) return;
         setPin('');
         setUnlockMode('online');
         return;
@@ -146,16 +158,27 @@ export function HostDrawer({
         setAuthError('Offline: terminal must be enrolled online at least once before offline unlock.');
         return;
       }
+      const retryAfter = getOfflineUnlockRetryAfterSeconds();
+      if (retryAfter > 0) {
+        setAuthError(`Too many offline attempts. Retry in ${retryAfter}s.`);
+        return;
+      }
       const validOffline = await verifyDrawerPinOffline(submitted);
+      if (gen !== lockGenRef.current) return;
       if (validOffline) {
         setPin('');
         setUnlockMode('offline');
         setTab('local');
       } else {
-        setAuthError('Invalid Handler PIN (offline verification).');
+        const nextRetry = getOfflineUnlockRetryAfterSeconds();
+        setAuthError(
+          nextRetry > 0
+            ? `Too many offline attempts. Retry in ${nextRetry}s.`
+            : 'Invalid Handler PIN (offline verification).',
+        );
       }
     } finally {
-      setSubmitting(false);
+      if (gen === lockGenRef.current) setSubmitting(false);
     }
   }
 
