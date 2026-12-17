@@ -24,7 +24,7 @@ import {
 
 const QUERY_TIMEOUT_MS = 2000;
 const QUIET_WINDOW_MS = 500;
-const DRAIN_TIMEOUT_MS = 3000;
+const DRAIN_TIMEOUT_MS = 10_000;
 const KEEPALIVE_MS = 60_000;
 const MAX_LOGS = 50;
 

@@ -65,7 +65,7 @@ describe('PeriPageClient', () => {
       [4, 200],
     ]);
     expect(rest.slice(3)).toEqual([...encodeFeed(300), CMD_FINALIZE_JOB]);
-    expect(drain).toHaveBeenCalledWith(3000);
+    expect(drain).toHaveBeenCalledWith(10_000);
   });
 
   it('sends a plain text job', async () => {
@@ -302,7 +302,9 @@ describe('BlePeriPageTransport', () => {
     const fake = fakeBluetooth();
     const transport = new BlePeriPageTransport(fake.bluetooth);
     await transport.connect();
-    await transport.write(new Uint8Array(250));
+    const writing = transport.write(new Uint8Array(250));
+    await vi.advanceTimersByTimeAsync(100);
+    await writing;
     await transport.waitForDrain();
     expect(fake.sessions[0].ff02.writes).toEqual([
       { length: 100, response: false },
@@ -316,7 +318,9 @@ describe('BlePeriPageTransport', () => {
     const transport = new BlePeriPageTransport(fake.bluetooth);
     await transport.connect();
     fake.sessions[0].ff02.properties.writeWithoutResponse = false;
-    await transport.write(Uint8Array.of(1));
+    const writing = transport.write(Uint8Array.of(1));
+    await vi.advanceTimersByTimeAsync(50);
+    await writing;
     expect(fake.sessions[0].ff02.writes).toEqual([{ length: 1, response: true }]);
   });
 
@@ -342,7 +346,7 @@ describe('BlePeriPageTransport', () => {
     const first = fake.sessions[0];
     first.ff02.onWrite = () => {};
     const write = expect(transport.write(new Uint8Array(600))).rejects.toThrow(PrinterDisconnectedError);
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(100);
     fake.drop();
     await write;
     expect(onDisconnect).toHaveBeenCalledTimes(1);
@@ -356,7 +360,9 @@ describe('BlePeriPageTransport', () => {
     expect(fake.bluetooth.requestDevice).toHaveBeenCalledTimes(1);
     fake.sessions[1].ff01.emit(1, 2);
     expect(replies).toEqual([Uint8Array.of(1, 2)]);
-    await transport.write(new Uint8Array(1));
+    const writing2 = transport.write(new Uint8Array(1));
+    await vi.advanceTimersByTimeAsync(50);
+    await writing2;
     await transport.waitForDrain();
   });
 

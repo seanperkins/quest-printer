@@ -35,7 +35,9 @@ describe('PeriPage protocol', () => {
     expect(CMD_QUERY_FIRMWARE).toEqual(bytes(0x10, 0xff, 0x20, 0xf1));
     expect(CMD_QUERY_SERIAL).toEqual(bytes(0x10, 0xff, 0x20, 0xf2));
     expect(CMD_QUERY_BATTERY).toEqual(bytes(0x10, 0xff, 0x50, 0xf1));
-    expect(CMD_INIT_JOB).toEqual(bytes(0x10, 0xff, 0xfe, 0x01));
+    expect(CMD_INIT_JOB).toEqual(
+      bytes(0x10, 0xff, 0xfe, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+    );
     expect(CMD_FINALIZE_JOB).toEqual(bytes(0x10, 0xff, 0xfe, 0x45));
     expect(encodeConcentration('light')).toEqual(bytes(0x10, 0xff, 0x10, 0x00, 0x00));
     expect(encodeConcentration('normal')).toEqual(bytes(0x10, 0xff, 0x10, 0x00, 0x01));
@@ -95,13 +97,13 @@ describe('PeriPage protocol', () => {
       '================================',
       ' TOP SECRET // DIRECTIVE #014',
       '================================',
-      '',
+      ' ',
       'Convince someone to sit on your',
       'lap or give you their seat--now',
-      '',
+      ' ',
       '[ ] COMPLETE  [ ] BURN AFTER',
       '--------------------------------',
-      '',
+      ' ',
     ]);
   });
 });

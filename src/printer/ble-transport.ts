@@ -138,8 +138,12 @@ export class BlePeriPageTransport implements PrinterTransport {
 
       await this.pacer.waitForInit();
       if (!device.gatt.connected) throw new PrinterDisconnectedError();
+      const hwMax = (write as BleCharacteristic & { maxWriteWithoutResponseSize?: number }).maxWriteWithoutResponseSize;
+      if (typeof hwMax === 'number' && hwMax >= 20 && hwMax < this.pacer.maxChunkBytes) {
+        this.pacer.maxChunkBytes = hwMax;
+      }
       this.writeCharacteristic = write;
-      this.logs.emit(`Connected (${this.pacer.mode} mode)`);
+      this.logs.emit(`Connected (${this.pacer.mode} mode, ${this.pacer.maxChunkBytes}B chunks)`);
     } catch (error) {
       this.detach();
       device.gatt.disconnect();

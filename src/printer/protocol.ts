@@ -14,7 +14,10 @@ export const CMD_QUERY_NAME = Uint8Array.of(0x10, 0xff, 0x30, 0x11);
 export const CMD_QUERY_FIRMWARE = Uint8Array.of(0x10, 0xff, 0x20, 0xf1);
 export const CMD_QUERY_SERIAL = Uint8Array.of(0x10, 0xff, 0x20, 0xf2);
 export const CMD_QUERY_BATTERY = Uint8Array.of(0x10, 0xff, 0x50, 0xf1);
-export const CMD_INIT_JOB = Uint8Array.of(0x10, 0xff, 0xfe, 0x01);
+export const CMD_INIT_JOB = Uint8Array.of(
+  0x10, 0xff, 0xfe, 0x01, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+);
 export const CMD_FINALIZE_JOB = Uint8Array.of(0x10, 0xff, 0xfe, 0x45);
 
 const CONCENTRATION: Record<DarknessLevel, number> = { light: 0, normal: 1, dark: 2 };
@@ -78,12 +81,12 @@ export function encodePlainTextSlip(directiveNum: number, missionText: string, f
     heavy,
     ` TOP SECRET // DIRECTIVE #${String(directiveNum).padStart(3, '0')}`,
     heavy,
-    '',
+    ' ',
     ...wrapLines(sanitizeAscii(missionText), TEXT_COLUMNS, (line) => line.length),
-    '',
+    ' ',
     '[ ] COMPLETE  [ ] BURN AFTER',
     '-'.repeat(TEXT_COLUMNS),
-    '',
+    ' ',
   ];
   return [CMD_INIT_JOB, new TextEncoder().encode(lines.join('\n')), ...encodeFeed(feedDots), CMD_FINALIZE_JOB];
 }

@@ -116,7 +116,9 @@ describe('BlePeriPageTransport', () => {
     expect(transport.getMode()).toBe('credit');
 
     // First session uses the advertised 200-byte chunk size.
-    await transport.write(new Uint8Array(150));
+    const firstWrite = transport.write(new Uint8Array(150));
+    await vi.advanceTimersByTimeAsync(50);
+    await firstWrite;
     expect(fake.writes).toEqual([150]);
 
     // Disconnect, then reconnect to a session that sends no ff03 handshake.
@@ -125,7 +127,7 @@ describe('BlePeriPageTransport', () => {
     fake.setHandshakeOnSubscribe(false);
 
     const reconnecting = transport.reconnect();
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(1000);
     await reconnecting;
 
     expect(transport.getMode()).toBe('fallback');

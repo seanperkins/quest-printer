@@ -1,10 +1,12 @@
 import { parseFlowControl } from './protocol';
 
-const WRITE_TIMEOUT_MS = 3000;
-const CREDIT_TIMEOUT_MS = 3000;
+const WRITE_TIMEOUT_MS = 5000;
+const CREDIT_TIMEOUT_MS = 10_000;
+const CREDIT_CHUNK_DELAY_MS = 15;
 const FALLBACK_CHUNK_BYTES = 20;
 const FALLBACK_DELAY_MS = 25;
 const DEFAULT_CHUNK_BYTES = 100;
+const DEFAULT_INIT_TIMEOUT_MS = 1000;
 
 export class PrinterDisconnectedError extends Error {
   override name = 'PrinterDisconnectedError';
@@ -98,29 +100,35 @@ export class CreditPacer {
     if (!event) return;
     if (event.type === 'chunkSize') {
       this.maxChunkBytes = event.bytes;
+      this.log(`ff03 chunk size: ${event.bytes}B`);
       return;
     }
     if (event.count === 0) return;
-    let granted = event.count;
-    if (this.mode === 'credit' || granted === 1) {
-      const absorbed = Math.min(granted, this.unackedFallbackWrites);
-      this.unackedFallbackWrites -= absorbed;
-      granted -= absorbed;
-      if (granted === 0) return;
-    }
-    this.credits += granted;
+
     if (this.mode === 'credit') {
-      this.inFlightCreditWrites = Math.max(0, this.inFlightCreditWrites - granted);
+      const cap = Math.max(this.handshakeBaseline, 4);
+      this.credits = Math.min(cap, this.credits + event.count);
+      this.inFlightCreditWrites = Math.max(0, this.inFlightCreditWrites - event.count);
     } else {
-      // The first grant is the handshake, not an acknowledgement of anything we sent.
-      if (this.mode === 'fallback') this.log('Late ff03 handshake: upgraded to credit mode');
+      if (this.mode === 'fallback' && event.count === 1 && this.unackedFallbackWrites > 0) {
+        this.unackedFallbackWrites -= 1;
+        return;
+      }
+      this.unackedFallbackWrites = 0;
+      const wasFallback = this.mode === 'fallback';
       this.mode = 'credit';
-      this.handshakeBaseline = granted;
+      this.handshakeBaseline = event.count;
+      this.credits = event.count;
+      if (wasFallback) {
+        this.log(`Late ff03 handshake (${event.count} credits, ${this.maxChunkBytes}B): upgraded to credit mode`);
+      } else {
+        this.log(`ff03 handshake: ${event.count} credits`);
+      }
     }
     for (const waiter of [...this.waiters]) waiter.check();
   }
 
-  async waitForInit(timeoutMs = 500): Promise<'credit' | 'fallback'> {
+  async waitForInit(timeoutMs = DEFAULT_INIT_TIMEOUT_MS): Promise<'credit' | 'fallback'> {
     if (this.mode === 'initializing') {
       try {
         await this.waitUntil(() => this.mode !== 'initializing', timeoutMs, 'ff03 handshake');
@@ -153,16 +161,32 @@ export class CreditPacer {
         this.inFlightCreditWrites += 1;
       }
       const size = paced ? FALLBACK_CHUNK_BYTES : this.maxChunkBytes;
-      const chunk = payload.subarray(offset, offset + size);
+      const chunk = payload.slice(offset, offset + size);
+      try {
+        await withTimeout(writeChunk(chunk), WRITE_TIMEOUT_MS, 'Timed out writing to printer');
+      } catch (error) {
+        if (
+          !paced &&
+          chunk.length > FALLBACK_CHUNK_BYTES &&
+          !(error instanceof PrinterDisconnectedError) &&
+          !(error instanceof PrinterTimeoutError)
+        ) {
+          this.maxChunkBytes = FALLBACK_CHUNK_BYTES;
+          this.credits = Math.min(Math.max(this.handshakeBaseline, 4), this.credits + 1);
+          this.inFlightCreditWrites = Math.max(0, this.inFlightCreditWrites - 1);
+          this.log(`Write failed at ${chunk.length}B; shrinking chunk size to ${FALLBACK_CHUNK_BYTES}B`);
+          continue;
+        }
+        throw error;
+      }
       offset += chunk.length;
-      await withTimeout(writeChunk(chunk), WRITE_TIMEOUT_MS, 'Timed out writing to printer');
-      if (paced) await sleep(FALLBACK_DELAY_MS);
+      await sleep(paced ? FALLBACK_DELAY_MS : CREDIT_CHUNK_DELAY_MS);
     }
     assertLive();
   }
 
   /** Resolves once every credit-mode chunk is acknowledged. Fallback writes have no acknowledgement. */
-  waitForDrain(timeoutMs = 3000): Promise<void> {
+  waitForDrain(timeoutMs = 10_000): Promise<void> {
     return this.waitUntil(() => this.inFlightCreditWrites === 0, timeoutMs, 'printer to drain');
   }
 

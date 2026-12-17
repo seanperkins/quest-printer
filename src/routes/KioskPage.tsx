@@ -356,10 +356,11 @@ export function KioskPage({
             feedDots: settings.feedDots,
           });
         }
-      } catch {
+      } catch (err) {
+        const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
         setPhase({
           kind: 'error',
-          message: 'PRINTER CONNECTION LOST — TAP TO RECONNECT & RETRY',
+          message: `PRINTER CONNECTION LOST${detail} — TAP TO RECONNECT & RETRY`,
         });
         return;
       }
