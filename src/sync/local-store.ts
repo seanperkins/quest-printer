@@ -1,4 +1,5 @@
 import { DEFAULT_MISSIONS } from '../../shared/default-missions';
+import { DEFAULT_THEME_ID, getTheme, isThemeId } from '../../shared/themes';
 import type {
   HostMission,
   HostSnapshot,
@@ -7,6 +8,7 @@ import type {
   MissionPatch,
   PendingDeal,
   PrinterTelemetry,
+  SettingsPatch,
 } from '../../shared/types';
 import type { PartyStore } from './index';
 import type { ActionResult, ApiResult, KioskStoreState } from './remote-store';
@@ -37,6 +39,7 @@ const seedParty = (): HostSnapshot => ({
   resetEpoch: 1,
   nextDirectiveNum: 1,
   cooldownSeconds: 5,
+  theme: DEFAULT_THEME_ID,
   printerStatus: {
     connected: false,
     battery: null,
@@ -57,7 +60,7 @@ function toKiosk(party: HostSnapshot): KioskSnapshot {
     .filter((m) => m.enabled)
     .sort((a, b) => (a.queueOrder ?? Infinity) - (b.queueOrder ?? Infinity) || 0)
     .map(({ id, text, inDeck, queueOrder }) => ({ id, text, inDeck, queueOrder }));
-  return { version, resetEpoch, nextDirectiveNum, cooldownSeconds, missions };
+  return { version, resetEpoch, nextDirectiveNum, cooldownSeconds, theme: getTheme(party.theme).id, missions };
 }
 
 /** Dev-only stand-in for the server, shared between browser tabs. */
@@ -204,19 +207,29 @@ export class LocalPartyStore implements PartyStore {
     });
   }
 
-  async updateSettings(cooldownSeconds: number): Promise<ApiResult<HostSnapshot>> {
-    if (!Number.isInteger(cooldownSeconds) || cooldownSeconds < 0 || cooldownSeconds > 30) {
+  async updateSettings(patch: SettingsPatch): Promise<ApiResult<HostSnapshot>> {
+    const { cooldownSeconds, theme } = patch;
+    if (cooldownSeconds === undefined && theme === undefined) {
+      return failure(400, 'At least one setting is required');
+    }
+    if (cooldownSeconds !== undefined && (!Number.isInteger(cooldownSeconds) || cooldownSeconds < 0 || cooldownSeconds > 30)) {
       return failure(400, 'Cooldown must be 0-30 seconds');
     }
+    if (theme !== undefined && !isThemeId(theme)) {
+      return failure(400, 'Unknown theme');
+    }
     return this.mutate((party) => {
-      party.cooldownSeconds = cooldownSeconds;
+      if (cooldownSeconds !== undefined) party.cooldownSeconds = cooldownSeconds;
+      if (theme !== undefined) party.theme = theme;
     });
   }
 
   private load(): HostSnapshot {
     try {
       const party = JSON.parse(this.storage.getItem(PARTY_KEY) ?? 'null');
-      if (Array.isArray(party?.missions)) return party;
+      if (Array.isArray(party?.missions)) {
+        return { ...party, theme: getTheme(party.theme).id };
+      }
     } catch {
       // Corrupt dev data is replaced with a fresh seed below.
     }

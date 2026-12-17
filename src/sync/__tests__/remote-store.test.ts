@@ -9,6 +9,7 @@ const snapshot = (version: number, extra: Partial<KioskSnapshot> = {}): KioskSna
   resetEpoch: 1,
   nextDirectiveNum: 1,
   cooldownSeconds: 5,
+  theme: 'classified',
   missions: [{ id: 'a', text: 'text a', inDeck: true, queueOrder: null }],
   ...extra,
 });
@@ -396,7 +397,7 @@ describe('telemetry and host API', () => {
     await store.deleteMission('m1');
     await store.reshuffleDeck();
     await store.resetParty();
-    await store.updateSettings(3);
+    await store.updateSettings({ cooldownSeconds: 3, theme: 'fantasy' });
     await store.revokeAllKiosks();
     const sent = fetchFn.mock.calls.map(([path, init]) => [
       init!.method ?? 'GET',
@@ -412,7 +413,7 @@ describe('telemetry and host API', () => {
       ['DELETE', '/api/missions/m1', {}],
       ['POST', '/api/deck/reshuffle', {}],
       ['POST', '/api/deck/reset', {}],
-      ['PATCH', '/api/settings', { cooldownSeconds: 3 }],
+      ['PATCH', '/api/settings', { cooldownSeconds: 3, theme: 'fantasy' }],
       ['POST', '/api/kiosk/revoke-all', {}],
     ]);
   });

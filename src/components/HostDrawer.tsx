@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { DarknessLevel, PrintMode, PrinterSettings } from '../../shared/types';
+import type { DarknessLevel, PrintMode, PrinterSettings, ThemeId } from '../../shared/types';
 import type { PrinterState } from '../printer';
 import type { KioskStoreState, PartyStore } from '../sync';
 import {
@@ -13,6 +13,7 @@ import { QrCode } from './QrCode';
 export interface LastPrintedSlip {
   directiveNum: number;
   missionText: string;
+  theme?: ThemeId;
 }
 
 export interface SimulatorPreview extends LastPrintedSlip {

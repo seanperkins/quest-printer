@@ -116,6 +116,7 @@ describe('computeLocalNextDirectiveNum', () => {
     resetEpoch: 2,
     nextDirectiveNum: 5,
     cooldownSeconds: 5,
+    theme: 'classified',
     missions: [],
   };
 

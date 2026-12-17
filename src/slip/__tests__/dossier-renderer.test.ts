@@ -1,4 +1,5 @@
 import { DEFAULT_MISSIONS } from '../../../shared/default-missions';
+import { THEME_LIST, type ThemeId } from '../../../shared/themes';
 import { renderDossierSlip, type CanvasFactory } from '../dossier-renderer';
 
 interface TextDraw {
@@ -41,7 +42,7 @@ function recorder() {
   return { factory, texts, rects, sizes };
 }
 
-function render(missionText: string, extra: { isTestPrint?: boolean } = {}) {
+function render(missionText: string, extra: { isTestPrint?: boolean; theme?: ThemeId } = {}) {
   const rec = recorder();
   const result = renderDossierSlip({ directiveNum: 14, missionText, canvasFactory: rec.factory, ...extra });
   return { ...rec, result };
@@ -121,5 +122,23 @@ describe('renderDossierSlip', () => {
   it('throws rather than printing blank when a canvas has no 2d context', () => {
     const canvasFactory: CanvasFactory = (width, height) => ({ width, height, getContext: () => null });
     expect(() => renderDossierSlip({ directiveNum: 1, missionText: 'x', canvasFactory })).toThrow(/2d context/);
+  });
+
+  it('renders every registered theme cleanly at 384px with themed banner, labels, and monochrome ink', () => {
+    for (const theme of THEME_LIST) {
+      const { texts, rects, result } = render('Do a yoga pose', { theme: theme.id });
+      expect(result.width).toBe(384);
+      expect(result.imageData.height).toBe(result.height);
+      expect(textOf(texts)).toEqual([
+        theme.slip.bannerText,
+        `${theme.slip.unitPrefix} #014`,
+        theme.slip.clearanceText,
+        theme.slip.assignmentLabel,
+        'Do a yoga pose',
+        theme.slip.checkLeft,
+        theme.slip.checkRight,
+      ]);
+      expect(rects.every((r) => r.color === '#000' || r.color === '#fff')).toBe(true);
+    }
   });
 });

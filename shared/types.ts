@@ -1,3 +1,7 @@
+import type { ThemeId } from './themes';
+
+export type { ThemeId } from './themes';
+
 export type DarknessLevel = 'light' | 'normal' | 'dark';
 
 export type PrintMode = 'graphic' | 'text';
@@ -45,6 +49,7 @@ export interface KioskSnapshot {
   resetEpoch: number;
   nextDirectiveNum: number;
   cooldownSeconds: number;
+  theme: ThemeId;
   missions: KioskMission[];
 }
 
@@ -63,6 +68,7 @@ export interface HostSnapshot {
   resetEpoch: number;
   nextDirectiveNum: number;
   cooldownSeconds: number;
+  theme: ThemeId;
   printerStatus: PrinterTelemetry;
   missions: HostMission[];
   dealtLog: DealtEntry[];
@@ -115,4 +121,9 @@ export interface MissionPatch {
   text?: string;
   enabled?: boolean;
   queueNext?: boolean;
+}
+
+export interface SettingsPatch {
+  cooldownSeconds?: number;
+  theme?: ThemeId;
 }

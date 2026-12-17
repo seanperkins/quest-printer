@@ -1,4 +1,4 @@
-import type { DarknessLevel } from '../../shared/types';
+import type { DarknessLevel, ThemeId } from '../../shared/types';
 import {
   CMD_FINALIZE_JOB,
   CMD_INIT_JOB,
@@ -47,6 +47,7 @@ export interface PrinterState {
 interface PrintOptions {
   darkness: DarknessLevel;
   feedDots: number;
+  theme?: ThemeId;
 }
 
 export class PeriPageClient {
@@ -144,7 +145,7 @@ export class PeriPageClient {
   printTextSlip(directiveNum: number, missionText: string, options: PrintOptions): Promise<void> {
     return this.runJob([
       encodeConcentration(options.darkness),
-      ...encodePlainTextSlip(directiveNum, missionText, options.feedDots),
+      ...encodePlainTextSlip(directiveNum, missionText, options.feedDots, options.theme),
     ]);
   }
 

@@ -68,15 +68,20 @@ describe('LocalPartyStore', () => {
     await store.recordLocalDeal(deal('default-01'));
     await store.reshuffleDeck();
     expect((await host(store)).missions.every((m) => m.inDeck)).toBe(true);
-    await store.updateSettings(10);
-    await expect(store.updateSettings(31)).resolves.toMatchObject({ status: 400 });
+    await store.updateSettings({ cooldownSeconds: 10 });
+    await store.updateSettings({ theme: 'fantasy' });
+    await expect(store.updateSettings({ cooldownSeconds: 31 })).resolves.toMatchObject({ status: 400 });
+    await expect(store.updateSettings({ theme: 'bogus' as never })).resolves.toMatchObject({ status: 400 });
+    await expect(store.updateSettings({})).resolves.toMatchObject({ status: 400 });
     await store.resetParty();
     expect(await host(store)).toMatchObject({
       resetEpoch: 2,
       nextDirectiveNum: 1,
       cooldownSeconds: 10,
+      theme: 'fantasy',
       dealtLog: [],
     });
+    expect(store.getState().snapshot!.theme).toBe('fantasy');
   });
 
   it('keeps telemetry out of the deck version', async () => {

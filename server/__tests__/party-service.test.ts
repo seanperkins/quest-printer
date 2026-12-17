@@ -12,7 +12,7 @@ const service = new PartyService(db);
 beforeAll(() => ensureBootstrapped(db));
 beforeEach(async () => {
   await service.resetParty();
-  await service.updateSettings(5);
+  await service.updateSettings({ cooldownSeconds: 5, theme: 'classified' });
 });
 afterAll(() => db.close());
 
@@ -158,10 +158,15 @@ test('reset restores canonical defaults, clears history, and discards pre-reset 
 });
 
 test('settings accept the bounds and invalid mutations leave the version intact', async () => {
-  expect(await service.updateSettings(0)).toMatchObject({ cooldownSeconds: 0 });
-  const host = await service.updateSettings(30);
-  await expect(service.updateSettings(31)).rejects.toThrow();
-  await expect(service.updateSettings(0.5)).rejects.toThrow();
+  expect(await service.updateSettings({ cooldownSeconds: 0 })).toMatchObject({ cooldownSeconds: 0, theme: 'classified' });
+  const themed = await service.updateSettings({ theme: 'fantasy' });
+  expect(themed).toMatchObject({ cooldownSeconds: 0, theme: 'fantasy' });
+  const host = await service.updateSettings({ cooldownSeconds: 30 });
+  expect(host).toMatchObject({ cooldownSeconds: 30, theme: 'fantasy' });
+  await expect(service.updateSettings({})).rejects.toThrow();
+  await expect(service.updateSettings({ cooldownSeconds: 31 })).rejects.toThrow();
+  await expect(service.updateSettings({ cooldownSeconds: 0.5 })).rejects.toThrow();
+  await expect(service.updateSettings({ theme: 'bogus' as never })).rejects.toThrow();
   await expect(service.addMission(' \u0000 ')).rejects.toThrow();
   await expect(service.addMission('x'.repeat(501))).rejects.toThrow();
   const deal = { missionId: 'default-01', idempotencyKey: randomUUID(), resetEpoch: host.resetEpoch };
@@ -170,6 +175,8 @@ test('settings accept the bounds and invalid mutations leave the version intact'
   await expect(service.dealMission({ ...deal, idempotencyKey: 'bad' })).rejects.toThrow();
   await expect(service.dealMission({ ...deal, resetEpoch: 0 })).rejects.toThrow();
   expect(await service.getHostState(host.version)).toMatchObject({ unchanged: true, version: host.version });
+  const afterReset = await service.resetParty();
+  expect(afterReset.theme).toBe('fantasy');
 });
 
 test('host history is limited to the latest 100 deals in descending timestamp order', async () => {

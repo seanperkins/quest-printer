@@ -1,3 +1,4 @@
+import { DEFAULT_THEME_ID, getTheme, type ThemeId } from '../../shared/themes';
 import type { DarknessLevel } from '../../shared/types';
 import { wrapLines } from '../slip/text-wrap';
 
@@ -75,16 +76,30 @@ export function sanitizeAscii(text: string): string {
     .replace(/[^\n\x20-\x7e]/g, '');
 }
 
-export function encodePlainTextSlip(directiveNum: number, missionText: string, feedDots: number): Uint8Array[] {
+export function encodePlainTextSlip(
+  directiveNum: number,
+  missionText: string,
+  feedDots: number,
+  theme: ThemeId = DEFAULT_THEME_ID,
+): Uint8Array[] {
+  const { id, slip } = getTheme(theme);
   const heavy = '='.repeat(TEXT_COLUMNS);
+  const num = String(directiveNum).padStart(3, '0');
+  const headerLines =
+    id === 'classified'
+      ? [` TOP SECRET // DIRECTIVE #${num}`]
+      : [
+          ` ${slip.bannerText}`.slice(0, TEXT_COLUMNS),
+          ` ${slip.unitPrefix} #${num} // ${slip.clearanceText}`.slice(0, TEXT_COLUMNS),
+        ];
   const lines = [
     heavy,
-    ` TOP SECRET // DIRECTIVE #${String(directiveNum).padStart(3, '0')}`,
+    ...headerLines,
     heavy,
     ' ',
     ...wrapLines(sanitizeAscii(missionText), TEXT_COLUMNS, (line) => line.length),
     ' ',
-    '[ ] COMPLETE  [ ] BURN AFTER',
+    `${slip.checkLeft}  ${slip.checkRight}`.slice(0, TEXT_COLUMNS),
     '-'.repeat(TEXT_COLUMNS),
     ' ',
   ];

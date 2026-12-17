@@ -12,6 +12,7 @@ function makeSnapshot(overrides: Partial<KioskSnapshot> = {}): KioskSnapshot {
     resetEpoch: 1,
     nextDirectiveNum: 1,
     cooldownSeconds: 5,
+    theme: 'classified',
     missions: [
       { id: 'm-1', text: 'Secret pineapple handshake with Nat', inDeck: true, queueOrder: null },
       { id: 'm-2', text: 'Start a conga line in the kitchen', inDeck: true, queueOrder: null },
@@ -378,5 +379,19 @@ describe('KioskPage', () => {
     render(<KioskPage store={cached.store} printerClient={client} />);
     expect(screen.getByText(/SYNC PAUSED — RE-AUTHORIZE IN DRAWER/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /PRINT MISSION/i })).toBeInTheDocument();
+  });
+
+  it('applies the active theme to the kiosk shell and copy while staying eyes-only', () => {
+    const transport = new MockPeriPageTransport();
+    const client = new PeriPageClient(transport);
+    const { store } = createFakeStore({
+      snapshot: makeSnapshot({ theme: 'fantasy' }),
+    });
+
+    const { container } = render(<KioskPage store={store} printerClient={client} />);
+    expect(container.querySelector('.kiosk-shell')).toHaveAttribute('data-theme', 'fantasy');
+    expect(screen.getByText('TAVERN QUEST BOARD')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /ACCEPT QUEST/i })).toBeInTheDocument();
+    expect(screen.queryByText(/pineapple handshake/i)).not.toBeInTheDocument();
   });
 });

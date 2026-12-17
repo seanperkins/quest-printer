@@ -5,6 +5,7 @@ import type {
   MissionPatch,
   PendingDeal,
   PrinterTelemetry,
+  SettingsPatch,
 } from '../../shared/types';
 import {
   RemotePartyStore,
@@ -43,7 +44,7 @@ export interface PartyStore {
   deleteMission(id: string): Promise<ApiResult<HostSnapshot>>;
   reshuffleDeck(): Promise<ApiResult<HostSnapshot>>;
   resetParty(): Promise<ApiResult<HostSnapshot>>;
-  updateSettings(cooldownSeconds: number): Promise<ApiResult<HostSnapshot>>;
+  updateSettings(patch: SettingsPatch): Promise<ApiResult<HostSnapshot>>;
   revokeAllKiosks(): Promise<ActionResult>;
 }
 

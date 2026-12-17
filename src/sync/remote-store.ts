@@ -1,3 +1,4 @@
+import { getTheme } from '../../shared/themes';
 import type {
   HostSnapshot,
   HostStateResponse,
@@ -5,6 +6,7 @@ import type {
   MissionPatch,
   PendingDeal,
   PrinterTelemetry,
+  SettingsPatch,
 } from '../../shared/types';
 import type { PartyStore } from './index';
 
@@ -84,7 +86,7 @@ function newest(current: KioskSnapshot | null, incoming: unknown): KioskSnapshot
     (incoming.resetEpoch === current.resetEpoch && incoming.version > current.version);
   if (!isNewer) return current;
   const { version, resetEpoch, nextDirectiveNum, cooldownSeconds, missions } = incoming;
-  return { version, resetEpoch, nextDirectiveNum, cooldownSeconds, missions };
+  return { version, resetEpoch, nextDirectiveNum, cooldownSeconds, theme: getTheme(incoming.theme).id, missions };
 }
 
 function toResult<T>(reply: Reply): ApiResult<T> {
@@ -251,8 +253,8 @@ export class RemotePartyStore implements PartyStore {
     return this.call('/api/deck/reset', send('POST'));
   }
 
-  updateSettings(cooldownSeconds: number): Promise<ApiResult<HostSnapshot>> {
-    return this.call('/api/settings', send('PATCH', { cooldownSeconds }));
+  updateSettings(patch: SettingsPatch): Promise<ApiResult<HostSnapshot>> {
+    return this.call('/api/settings', send('PATCH', patch));
   }
 
   revokeAllKiosks(): Promise<ActionResult> {

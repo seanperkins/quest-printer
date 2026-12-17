@@ -128,6 +128,7 @@ test('duplicate deals retain the exact kiosk snapshot shape', async () => {
   const body = await duplicate.json();
   expect(body).toEqual({ duplicate: true, directiveNum: 1, state: {
     version: state.version + 1, resetEpoch: state.resetEpoch, nextDirectiveNum: 2, cooldownSeconds: 5,
+    theme: 'classified',
     missions: expect.any(Array),
   } });
   for (const mission of body.state.missions) {
@@ -147,6 +148,12 @@ test('host can edit the deck and revoke kiosk access before logging out', async 
   expect((await call('DELETE', '/missions/' + id, undefined, headers)).status).toBe(200);
   expect((await call('PATCH', '/settings', { cooldownSeconds: 1 }, headers)).status).toBe(200);
   expect((await call('PATCH', '/settings', { cooldownSeconds: 31 }, headers)).status).toBe(400);
+  const themed = await call('PATCH', '/settings', { theme: 'fantasy' }, headers);
+  expect(themed.status).toBe(200);
+  expect((await themed.json()).theme).toBe('fantasy');
+  expect((await call('PATCH', '/settings', { theme: 'nope' }, headers)).status).toBe(400);
+  expect((await call('PATCH', '/settings', {}, headers)).status).toBe(400);
+  expect((await call('PATCH', '/settings', { theme: 'classified' }, headers)).status).toBe(200);
   expect((await call('POST', '/deck/reshuffle', undefined, headers)).status).toBe(200);
   expect((await call('POST', '/deck/reset', undefined, headers)).status).toBe(200);
   const kioskHeaders = { cookie: session(kiosk, 'kiosk') };

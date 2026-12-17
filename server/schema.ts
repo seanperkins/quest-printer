@@ -7,9 +7,12 @@ CREATE TABLE IF NOT EXISTS party_state (
   reset_epoch INT NOT NULL DEFAULT 1,
   next_directive_num INT NOT NULL DEFAULT 1,
   cooldown_seconds INT NOT NULL DEFAULT 5 CHECK (cooldown_seconds BETWEEN 0 AND 30),
+  theme TEXT NOT NULL DEFAULT 'classified',
   printer_status JSONB NOT NULL DEFAULT '{}'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE party_state ADD COLUMN IF NOT EXISTS theme TEXT NOT NULL DEFAULT 'classified';
 
 CREATE TABLE IF NOT EXISTS missions (
   id TEXT PRIMARY KEY,

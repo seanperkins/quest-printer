@@ -106,4 +106,22 @@ describe('PeriPage protocol', () => {
       ' ',
     ]);
   });
+
+  it('encodes themed 32-column plain text slips without empty double-newlines', () => {
+    const chunks = encodePlainTextSlip(7, 'Do a yoga pose', 96, 'fantasy');
+    const decoded = new TextDecoder().decode(chunks[1]);
+    expect(decoded).not.toContain('\n\n');
+    expect(decoded.split('\n')).toEqual([
+      '================================',
+      ' + ROYAL QUEST SCROLL +',
+      ' QUEST #007 // GUILD: PARTY',
+      '================================',
+      ' ',
+      'Do a yoga pose',
+      ' ',
+      '[ ] VANQUISHED  [ ] LEGENDARY',
+      '--------------------------------',
+      ' ',
+    ]);
+  });
 });

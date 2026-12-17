@@ -10,6 +10,7 @@ function makeHostSnapshot(overrides: Partial<HostSnapshot> = {}): HostSnapshot {
     resetEpoch: 1,
     nextDirectiveNum: 15,
     cooldownSeconds: 5,
+    theme: 'classified',
     printerStatus: {
       connected: true,
       battery: 78,
@@ -278,6 +279,31 @@ describe('HostPage', () => {
     render(<HostPage store={store} />);
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(/Server unavailable/i);
+    });
+  });
+
+  it('lets the host switch themes live from the THEME tab', async () => {
+    const { store } = createHostStore();
+    vi.mocked(store.updateSettings).mockResolvedValueOnce({
+      ok: true,
+      data: makeHostSnapshot({ version: 4, theme: 'fantasy' }),
+    });
+
+    render(<HostPage store={store} />);
+    await waitFor(() => expect(screen.getByText(/Start a rumor about Nat/i)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('tab', { name: /^THEME$/i }));
+    expect(screen.getByRole('button', { name: /Fantastical Quest/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Neon Bounty/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /8-Bit Arcade/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Velvet Speakeasy/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Starship Log/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Midnight Oracle/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Fantastical Quest/i }));
+    await waitFor(() => {
+      expect(store.updateSettings).toHaveBeenCalledWith({ theme: 'fantasy' });
+      expect(screen.getByRole('status')).toHaveTextContent(/Fantastical Quest/i);
     });
   });
 });

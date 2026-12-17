@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getTheme, THEME_LIST, type ThemeId } from '../../shared/themes';
 import type { HostMission, HostSnapshot, PrinterTelemetry } from '../../shared/types';
 import type { PartyStore } from '../sync';
 
-type HostTab = 'missions' | 'history';
+type HostTab = 'missions' | 'theme' | 'history';
 type MissionFilter = 'all' | 'queued' | 'indeck' | 'dealt' | 'disabled';
 
 const STALE_TELEMETRY_MS = 3 * 60 * 1000;
@@ -217,11 +218,22 @@ export function HostPage({ store, pollIntervalMs = 3000 }: HostPageProps) {
   }
 
   async function handleCooldown(seconds: number) {
-    const res = await store.updateSettings(seconds);
+    const res = await store.updateSettings({ cooldownSeconds: seconds });
     if (res.ok) {
       setSnapshot(res.data);
       versionRef.current = res.data.version;
       setStatusMessage(`Cooldown set to ${seconds}s.`);
+    } else {
+      setStatusMessage(res.message);
+    }
+  }
+
+  async function handleTheme(themeId: ThemeId) {
+    const res = await store.updateSettings({ theme: themeId });
+    if (res.ok) {
+      setSnapshot(res.data);
+      versionRef.current = res.data.version;
+      setStatusMessage(`Theme switched to ${getTheme(themeId).name}.`);
     } else {
       setStatusMessage(res.message);
     }
@@ -320,6 +332,7 @@ export function HostPage({ store, pollIntervalMs = 3000 }: HostPageProps) {
 
   const enabledCount = snapshot.missions.filter((m) => m.enabled).length;
   const remainingCount = snapshot.missions.filter((m) => m.enabled && m.inDeck).length;
+  const activeTheme = getTheme(snapshot.theme);
   const missionIds = new Set(snapshot.missions.map((m) => m.id));
 
   return (
@@ -352,6 +365,10 @@ export function HostPage({ store, pollIntervalMs = 3000 }: HostPageProps) {
         <div className="metric-card">
           <span className="metric-label">Printer</span>
           <span className="metric-value">{formatTelemetry(snapshot.printerStatus)}</span>
+        </div>
+        <div className="metric-card">
+          <span className="metric-label">Theme</span>
+          <span className="metric-value">{activeTheme.name}</span>
         </div>
       </section>
 
@@ -400,6 +417,15 @@ export function HostPage({ store, pollIntervalMs = 3000 }: HostPageProps) {
         <button
           type="button"
           role="tab"
+          aria-selected={tab === 'theme'}
+          className={`drawer-tab ${tab === 'theme' ? 'drawer-tab--active' : ''}`}
+          onClick={() => setTab('theme')}
+        >
+          THEME
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={tab === 'history'}
           className={`drawer-tab ${tab === 'history' ? 'drawer-tab--active' : ''}`}
           onClick={() => setTab('history')}
@@ -408,7 +434,42 @@ export function HostPage({ store, pollIntervalMs = 3000 }: HostPageProps) {
         </button>
       </div>
 
-      {tab === 'missions' ? (
+      {tab === 'theme' ? (
+        <section className="drawer-section">
+          <h3>Live Kiosk & Slip Theme</h3>
+          <p className="readout-sub">
+            Changes the tablet kiosk appearance and every printed thermal slip in real time.
+          </p>
+          <div className="theme-grid">
+            {THEME_LIST.map((theme) => {
+              const isSelected = activeTheme.id === theme.id;
+              return (
+                <button
+                  key={theme.id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  className={`theme-card ${isSelected ? 'theme-card--active' : ''}`}
+                  onClick={() => void handleTheme(theme.id)}
+                >
+                  <div className="theme-swatches" aria-hidden="true">
+                    {theme.swatches.map((hex, i) => (
+                      <span key={i} className="theme-swatch" style={{ backgroundColor: hex }} />
+                    ))}
+                  </div>
+                  <div className="row">
+                    <span className="theme-card__name">{theme.name}</span>
+                    {isSelected && <span className="badge badge--queued">ACTIVE</span>}
+                  </div>
+                  <p className="theme-card__tagline">{theme.tagline}</p>
+                  <span className="theme-card__meta">
+                    SLIP: {theme.slip.bannerText} · {theme.slip.unitPrefix} #001
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : tab === 'missions' ? (
         <>
           <div className="row">
             <input

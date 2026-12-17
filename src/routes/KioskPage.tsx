@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getTheme } from '../../shared/themes';
 import type { PrinterSettings } from '../../shared/types';
 import { HostDrawer, type LastPrintedSlip, type SimulatorPreview } from '../components/HostDrawer';
 import {
@@ -177,20 +178,22 @@ export function KioskPage({
   }
 
   async function handleTestPrint() {
+    const theme = getTheme(store.getState().snapshot?.theme).id;
     const text = 'CALIBRATION SLIP — PERIPAGE THERMAL LINK NOMINAL. TEAR ALONG DOTTED LINE.';
     if (settings.simulatorMode) {
-      const rendered = renderDossierSlip({ directiveNum: 0, missionText: text, isTestPrint: true });
-      setSimulatorPreview({ directiveNum: 0, missionText: text, previewDataUrl: rendered.previewDataUrl });
+      const rendered = renderDossierSlip({ directiveNum: 0, missionText: text, isTestPrint: true, theme });
+      setSimulatorPreview({ directiveNum: 0, missionText: text, theme, previewDataUrl: rendered.previewDataUrl });
       return;
     }
     if (settings.printMode === 'text') {
       await printerClient.printTextSlip(0, text, {
         darkness: settings.darkness,
         feedDots: settings.feedDots,
+        theme,
       });
       return;
     }
-    const rendered = renderDossierSlip({ directiveNum: 0, missionText: text, isTestPrint: true });
+    const rendered = renderDossierSlip({ directiveNum: 0, missionText: text, isTestPrint: true, theme });
     await printerClient.printGraphicSlip(rendered.imageData, {
       darkness: settings.darkness,
       feedDots: settings.feedDots,
@@ -199,14 +202,17 @@ export function KioskPage({
 
   async function handleReprintLast() {
     if (!lastPrintedSlip) return;
+    const theme = lastPrintedSlip.theme ?? getTheme(store.getState().snapshot?.theme).id;
     if (settings.simulatorMode) {
       const rendered = renderDossierSlip({
         directiveNum: lastPrintedSlip.directiveNum,
         missionText: lastPrintedSlip.missionText,
+        theme,
       });
       setSimulatorPreview({
         directiveNum: lastPrintedSlip.directiveNum,
         missionText: lastPrintedSlip.missionText,
+        theme,
         previewDataUrl: rendered.previewDataUrl,
       });
       return;
@@ -215,12 +221,14 @@ export function KioskPage({
       await printerClient.printTextSlip(lastPrintedSlip.directiveNum, lastPrintedSlip.missionText, {
         darkness: settings.darkness,
         feedDots: settings.feedDots,
+        theme,
       });
       return;
     }
     const rendered = renderDossierSlip({
       directiveNum: lastPrintedSlip.directiveNum,
       missionText: lastPrintedSlip.missionText,
+      theme,
     });
     await printerClient.printGraphicSlip(rendered.imageData, {
       darkness: settings.darkness,
@@ -308,6 +316,7 @@ export function KioskPage({
       }
 
       const directiveNum = computeLocalNextDirectiveNum(snapshot, currentPending);
+      const slipTheme = getTheme(snapshot.theme).id;
       setPhase({ kind: 'printing', directiveNum });
 
       const cooldown =
@@ -318,10 +327,12 @@ export function KioskPage({
           const rendered = renderDossierSlip({
             directiveNum,
             missionText: selection.mission.text,
+            theme: slipTheme,
           });
           setSimulatorPreview({
             directiveNum,
             missionText: selection.mission.text,
+            theme: slipTheme,
             previewDataUrl: rendered.previewDataUrl,
           });
           setPhase({
@@ -345,11 +356,13 @@ export function KioskPage({
           await printerClient.printTextSlip(directiveNum, selection.mission.text, {
             darkness: settings.darkness,
             feedDots: settings.feedDots,
+            theme: slipTheme,
           });
         } else {
           const rendered = renderDossierSlip({
             directiveNum,
             missionText: selection.mission.text,
+            theme: slipTheme,
           });
           await printerClient.printGraphicSlip(rendered.imageData, {
             darkness: settings.darkness,
@@ -369,6 +382,7 @@ export function KioskPage({
       setLastPrintedSlip({
         directiveNum,
         missionText: selection.mission.text,
+        theme: slipTheme,
       });
 
       try {
@@ -401,6 +415,7 @@ export function KioskPage({
   }
 
   const snapshot = storeState.snapshot;
+  const activeTheme = getTheme(snapshot?.theme);
   const activeCount = snapshot?.missions.length ?? 0;
   const remainingCount = snapshot
     ? countRemainingInDeck(snapshot.missions, storeState.pendingDeals, snapshot.resetEpoch)
@@ -414,7 +429,7 @@ export function KioskPage({
   const padNum = (n: number) => String(n).padStart(3, '0');
 
   return (
-    <main className="kiosk-shell">
+    <main className="kiosk-shell" data-theme={activeTheme.id}>
       <header className="kiosk-topbar">
         <button
           type="button"
@@ -426,7 +441,7 @@ export function KioskPage({
           onPointerLeave={clearLongPress}
         >
           <span className="emblem-dot" aria-hidden="true" />
-          <span>FIELD TERMINAL // QP-01</span>
+          <span>{activeTheme.kiosk.emblem}</span>
         </button>
 
         <div className="status-cluster">
@@ -480,11 +495,11 @@ export function KioskPage({
         ) : (
           <>
             <div className="kiosk-heading">
-              <span className="kiosk-stamp">TOP SECRET // EYES ONLY</span>
-              <h1 className="kiosk-title">CLASSIFIED DISPATCH TERMINAL</h1>
+              <span className="kiosk-stamp">{activeTheme.kiosk.stamp}</span>
+              <h1 className="kiosk-title">{activeTheme.kiosk.title}</h1>
               <p className="kiosk-subtitle">
                 {activeCount > 0
-                  ? `${remainingCount} OF ${activeCount} ACTIVE DIRECTIVES READY`
+                  ? `${remainingCount} OF ${activeCount} ${activeTheme.kiosk.activeUnit}`
                   : 'NO ACTIVE DIRECTIVES — CONTACT HANDLER'}
               </p>
             </div>
@@ -505,21 +520,21 @@ export function KioskPage({
             >
               <span className="dispatch-btn__eyebrow">
                 {phase.kind === 'printing'
-                  ? 'TRANSMITTING'
+                  ? activeTheme.kiosk.printingVerb
                   : phase.kind === 'complete'
                     ? 'DISPATCHED'
                     : phase.kind === 'connecting'
                       ? 'LINKING BLE'
-                      : 'EYES ONLY'}
+                      : activeTheme.kiosk.buttonEyebrow}
               </span>
               <span className="dispatch-btn__label">
                 {phase.kind === 'printing'
-                  ? `DIRECTIVE #${padNum(phase.directiveNum)}`
+                  ? `${activeTheme.kiosk.printedUnit} #${padNum(phase.directiveNum)}`
                   : phase.kind === 'complete'
                     ? 'TEAR & CONCEAL'
                     : phase.kind === 'connecting'
                       ? 'CONNECTING...'
-                      : 'PRINT MISSION'}
+                      : activeTheme.kiosk.buttonLabel}
               </span>
               <span className="dispatch-btn__sub">
                 {phase.kind === 'complete'
@@ -528,7 +543,7 @@ export function KioskPage({
                     ? 'DECK EMPTY'
                     : settings.simulatorMode
                       ? 'LOCAL PREVIEW ONLY'
-                      : 'TAP FOR BRIEFING'}
+                      : activeTheme.kiosk.buttonSub}
               </span>
             </button>
 
@@ -536,7 +551,7 @@ export function KioskPage({
               {phase.kind === 'printing' && (
                 <>
                   <span className="readout-main">
-                    TRANSMITTING DIRECTIVE #{padNum(phase.directiveNum)}...
+                    {activeTheme.kiosk.printingVerb} {activeTheme.kiosk.printedUnit} #{padNum(phase.directiveNum)}...
                   </span>
                   <span className="readout-sub">DO NOT PULL PAPER UNTIL PRINT COMPLETES</span>
                 </>
@@ -545,13 +560,13 @@ export function KioskPage({
                 <>
                   <span className="readout-main">
                     {phase.simulated
-                      ? `SIMULATED DIRECTIVE #${padNum(phase.directiveNum)}`
-                      : `DIRECTIVE #${padNum(phase.directiveNum)} PRINTED`}
+                      ? `SIMULATED ${activeTheme.kiosk.printedUnit} #${padNum(phase.directiveNum)}`
+                      : `${activeTheme.kiosk.printedUnit} #${padNum(phase.directiveNum)} ${activeTheme.kiosk.printedDone}`}
                   </span>
                   <span className="readout-sub">
                     {phase.simulated
                       ? 'PREVIEW AVAILABLE IN HANDLER DRAWER'
-                      : 'TEAR & CONCEAL — EYES ONLY'}
+                      : activeTheme.kiosk.printedSub}
                   </span>
                   <div className="cooldown-track">
                     <div
@@ -579,7 +594,7 @@ export function KioskPage({
       </section>
 
       <footer className="kiosk-footer">
-        <span>PERIPAGE A6 // 203 DPI</span>
+        <span>{activeTheme.kiosk.footerLeft}</span>
         <span>
           {storeState.pendingDeals.length > 0
             ? `${storeState.pendingDeals.length} QUEUED FOR SYNC`

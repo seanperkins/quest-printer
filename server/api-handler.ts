@@ -1,4 +1,5 @@
-import type { MissionPatch, PrinterTelemetry } from '../shared/types';
+import { isThemeId } from '../shared/themes';
+import type { MissionPatch, PrinterTelemetry, SettingsPatch } from '../shared/types';
 import {
   assertSameOrigin, authenticateRequest, buildSessionCookie, createSession, HOST_COOKIE, KIOSK_COOKIE,
   readSessionCookie, revokeAllKioskSessions, revokeSession, verifyHostPinWithRateLimit,
@@ -73,6 +74,20 @@ function validateMissionPatch(body: Record<string, unknown>): MissionPatch {
     throw new PartyInputError('invalid_mission');
   }
   return { text, enabled, queueNext };
+}
+
+function validateSettingsPatch(body: Record<string, unknown>): SettingsPatch {
+  const { cooldownSeconds, theme } = body;
+  if (cooldownSeconds === undefined && theme === undefined) {
+    throw new PartyInputError('invalid_settings');
+  }
+  if (cooldownSeconds !== undefined && typeof cooldownSeconds !== 'number') {
+    throw new PartyInputError('invalid_cooldown');
+  }
+  if (theme !== undefined && !isThemeId(theme)) {
+    throw new PartyInputError('invalid_theme');
+  }
+  return { cooldownSeconds, theme };
 }
 
 function validateTelemetry(body: Record<string, unknown>): Partial<PrinterTelemetry> {
@@ -202,8 +217,7 @@ export function createApiHandler({ db, hostPin, isHttps }: {
         case 'POST /api/deck/reset':
           return jsonResponse(await party.resetParty());
         case 'PATCH /api/settings':
-          if (typeof body.cooldownSeconds !== 'number') throw new PartyInputError('invalid_cooldown');
-          return jsonResponse(await party.updateSettings(body.cooldownSeconds));
+          return jsonResponse(await party.updateSettings(validateSettingsPatch(body)));
         case 'POST /api/printer-status':
           return jsonResponse(await party.updatePrinterStatus(validateTelemetry(body)));
       }

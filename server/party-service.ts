@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { getTheme, isThemeId } from '../shared/themes';
 import type {
   DealtEntry, DealRequest, DealResponse, HostMission, HostSnapshot, HostStateResponse,
-  KioskMission, KioskSnapshot, KioskStateResponse, MissionPatch, PrinterTelemetry,
+  KioskMission, KioskSnapshot, KioskStateResponse, MissionPatch, PrinterTelemetry, SettingsPatch,
 } from '../shared/types';
 import { restoreDefaultMissions, type Database, type QueryExecutor } from './db';
 
@@ -10,6 +11,7 @@ interface PartyRow {
   reset_epoch: number;
   next_directive_num: number;
   cooldown_seconds: number;
+  theme: string;
   printer_status: Partial<PrinterTelemetry>;
 }
 
@@ -41,6 +43,7 @@ function baseSnapshot(row: PartyRow) {
     resetEpoch: row.reset_epoch,
     nextDirectiveNum: row.next_directive_num,
     cooldownSeconds: row.cooldown_seconds,
+    theme: getTheme(row.theme).id,
   };
 }
 
@@ -222,12 +225,25 @@ export class PartyService {
     });
   }
 
-  async updateSettings(cooldownSeconds: number): Promise<HostSnapshot> {
-    if (!Number.isInteger(cooldownSeconds) || cooldownSeconds < 0 || cooldownSeconds > 30) {
+  async updateSettings(patch: SettingsPatch): Promise<HostSnapshot> {
+    const { cooldownSeconds, theme } = patch;
+    if (cooldownSeconds === undefined && theme === undefined) {
+      throw new PartyInputError('invalid_settings');
+    }
+    if (cooldownSeconds !== undefined && (!Number.isInteger(cooldownSeconds) || cooldownSeconds < 0 || cooldownSeconds > 30)) {
       throw new PartyInputError('invalid_cooldown');
     }
+    if (theme !== undefined && !isThemeId(theme)) {
+      throw new PartyInputError('invalid_theme');
+    }
     return this.mutate(async (tx) => {
-      await tx.query("UPDATE party_state SET cooldown_seconds = $1 WHERE id = 'default'", [cooldownSeconds]);
+      await tx.query(
+        `UPDATE party_state
+         SET cooldown_seconds = COALESCE($1::int, cooldown_seconds),
+             theme = COALESCE($2::text, theme)
+         WHERE id = 'default'`,
+        [cooldownSeconds ?? null, theme ?? null],
+      );
       return hostSnapshot(tx, await bumpVersion(tx));
     });
   }
