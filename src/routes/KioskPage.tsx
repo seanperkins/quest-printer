@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getTheme } from '../../shared/themes';
 import type { PrinterSettings } from '../../shared/types';
 import { HostDrawer, type LastPrintedSlip, type SimulatorPreview } from '../components/HostDrawer';
+import { ThemeBackdrop } from '../components/ThemeBackdrop';
 import {
   computeLocalNextDirectiveNum,
   countRemainingInDeck,
@@ -430,6 +431,7 @@ export function KioskPage({
 
   return (
     <main className="kiosk-shell" data-theme={activeTheme.id}>
+      <ThemeBackdrop theme={activeTheme.id} />
       <header className="kiosk-topbar">
         <button
           type="button"
@@ -504,48 +506,52 @@ export function KioskPage({
               </p>
             </div>
 
-            <button
-              type="button"
-              disabled={isBusy || isEmptyDeck}
-              className={`dispatch-btn ${
-                phase.kind === 'printing' || phase.kind === 'connecting'
-                  ? 'dispatch-btn--printing'
-                  : phase.kind === 'complete'
-                    ? 'dispatch-btn--complete'
-                    : phase.kind === 'error'
-                      ? 'dispatch-btn--error'
-                      : ''
-              }`}
-              onClick={() => void handlePrintPress()}
-            >
-              <span className="dispatch-btn__eyebrow">
-                {phase.kind === 'printing'
-                  ? activeTheme.kiosk.printingVerb
-                  : phase.kind === 'complete'
-                    ? 'DISPATCHED'
-                    : phase.kind === 'connecting'
-                      ? 'LINKING BLE'
-                      : activeTheme.kiosk.buttonEyebrow}
-              </span>
-              <span className="dispatch-btn__label">
-                {phase.kind === 'printing'
-                  ? `${activeTheme.kiosk.printedUnit} #${padNum(phase.directiveNum)}`
-                  : phase.kind === 'complete'
-                    ? 'TEAR & CONCEAL'
-                    : phase.kind === 'connecting'
-                      ? 'CONNECTING...'
-                      : activeTheme.kiosk.buttonLabel}
-              </span>
-              <span className="dispatch-btn__sub">
-                {phase.kind === 'complete'
-                  ? `NEXT AGENT IN ${phase.remainingSec}s`
-                  : isEmptyDeck
-                    ? 'DECK EMPTY'
-                    : settings.simulatorMode
-                      ? 'LOCAL PREVIEW ONLY'
-                      : activeTheme.kiosk.buttonSub}
-              </span>
-            </button>
+            <div className="dispatch-stage">
+              <div className="dispatch-orbit dispatch-orbit--outer" aria-hidden="true" />
+              <div className="dispatch-orbit dispatch-orbit--inner" aria-hidden="true" />
+              <button
+                type="button"
+                disabled={isBusy || isEmptyDeck}
+                className={`dispatch-btn ${
+                  phase.kind === 'printing' || phase.kind === 'connecting'
+                    ? 'dispatch-btn--printing'
+                    : phase.kind === 'complete'
+                      ? 'dispatch-btn--complete'
+                      : phase.kind === 'error'
+                        ? 'dispatch-btn--error'
+                        : ''
+                }`}
+                onClick={() => void handlePrintPress()}
+              >
+                <span className="dispatch-btn__eyebrow">
+                  {phase.kind === 'printing'
+                    ? activeTheme.kiosk.printingVerb
+                    : phase.kind === 'complete'
+                      ? 'DISPATCHED'
+                      : phase.kind === 'connecting'
+                        ? 'LINKING BLE'
+                        : activeTheme.kiosk.buttonEyebrow}
+                </span>
+                <span className="dispatch-btn__label">
+                  {phase.kind === 'printing'
+                    ? `${activeTheme.kiosk.printedUnit} #${padNum(phase.directiveNum)}`
+                    : phase.kind === 'complete'
+                      ? 'TEAR & CONCEAL'
+                      : phase.kind === 'connecting'
+                        ? 'CONNECTING...'
+                        : activeTheme.kiosk.buttonLabel}
+                </span>
+                <span className="dispatch-btn__sub">
+                  {phase.kind === 'complete'
+                    ? `NEXT AGENT IN ${phase.remainingSec}s`
+                    : isEmptyDeck
+                      ? 'DECK EMPTY'
+                      : settings.simulatorMode
+                        ? 'LOCAL PREVIEW ONLY'
+                        : activeTheme.kiosk.buttonSub}
+                </span>
+              </button>
+            </div>
 
             <div className="dispatch-readout" aria-live="polite">
               {phase.kind === 'printing' && (
