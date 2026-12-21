@@ -4,7 +4,7 @@ slug: quest-printer
 title: "Quest Printer"
 tagline: "Thermal-paper party mission dispenser for tablets and PeriPage BLE printers."
 why: "Secret party games are way more fun when your objective lands on a physical receipt you can pocket instead of a text message. I built Quest Printer so an Android tablet talks straight to a pocket PeriPage A6 Bluetooth thermal printer with zero bridge server, printing secret missions while keeping the screen spoiler-free."
-kind: tool
+kind: app
 tags: ["party", "bluetooth", "hardware", "pwa"]
 launched: 2026-12-17
 links:
